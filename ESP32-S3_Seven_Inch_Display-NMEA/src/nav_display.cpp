@@ -65,9 +65,9 @@
 #define CORNER_INSET   10
 typedef struct { int w, h; const lv_font_t* font; } CornerSize;
 static const CornerSize CORNER_SIZES[3] = {
-    {112, 78, &inter_48},     // Large
-    { 80, 58, &inter_32},     // Medium
-    { 56, 40, &inter_16},     // Small
+    {112, 78, &inter_32},     // Large
+    { 80, 58, &inter_24},     // Medium
+    { 56, 40, &inter_12},     // Small
 };
 
 #define LABEL_H        20      // label row: inter_16
@@ -99,7 +99,9 @@ typedef struct {
     lv_obj_t* unit;        // ...unit on the right
     lv_obj_t* val;
     lv_coord_t x, y, w, h; // the box
-    const lv_font_t* font; // value font (a smaller one is used if the text doesn't fit)
+    const lv_font_t* font; // value font (a smaller one is used if the text doesn't fit,
+                           // unless fixed)
+    bool fixed;            // always `font`: the corner overlays, so they don't jump about
     char text[32];
     char unit_text[16];
     char desc_text[40];
@@ -130,6 +132,27 @@ typedef struct {
 } NavScreen;
 
 static NavScreen* nav = psram_array<NavScreen>(NUM_SCREENS);
+
+// ── Tape graphs: history ─────────────────────────────────────────────────
+// Kept apart from NavScreen so it survives the screen being rebuilt; cleared
+// when the tape's field or time range changes.
+#define GRAPH_PTS 100
+static const uint16_t GRAPH_RANGE_S[6] = {10, 30, 60, 300, 600, 1800};   // as the Graph screen
+typedef struct {
+    float    v[GRAPH_PTS];   // ring; v[head] is the newest
+    uint16_t head, count;
+    uint32_t last_ms;
+    uint32_t sig;            // field + time range it was collected for
+} GraphHist;
+static GraphHist (*g_hist)[2] = psram_array<GraphHist[2]>(NUM_SCREENS);
+
+static uint32_t graph_sig(int s, int side) {
+    ScreenConfig* c = &screen_configs[s];
+    uint32_t h = 2166136261u;                 // FNV-1a of the path, then the range
+    for (const char* p = nav_field_path(c, side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE); p && *p; p++)
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    return (h ^ c->nav_graph_range[side]) * 16777619u;
+}
 
 // ── Small helpers ────────────────────────────────────────────────────────
 static lv_color_t parse_hex_color(const char* hex, lv_color_t fallback) {
@@ -280,8 +303,8 @@ static void adi_draw_cb(lv_event_t* e) {
     const float cx = (a.x1 + a.x2 + 1) * 0.5f, cy = (a.y1 + a.y2 + 1) * 0.5f;
 
     float pitch = n.att_valid ? n.pitch : 0.0f, roll = n.att_valid ? n.roll : 0.0f;
-    if (pitch > 60.0f) pitch = 60.0f;
-    if (pitch < -60.0f) pitch = -60.0f;
+    if (pitch > 90.0f) pitch = 90.0f;                      // straight up / down at most
+    if (pitch < -90.0f) pitch = -90.0f;
     const float sn = sinf(DEG2RAD(roll)), cs = cosf(DEG2RAD(roll));
     const float hd = pitch * PPD;    // horizon's distance below the centre (bow up = horizon down)
 
@@ -318,10 +341,20 @@ static void adi_draw_cb(lv_event_t* e) {
     // Horizon
     line(dc, at(-1000, hd), at(1000, hd), W, 2);
 
-    // Pitch ladder: long lines every 10° (numbered), shorter at 5° and 2.5°
-    for (int i = -16; i <= 16; i++) {
+    // Pitch ladder to ±90°: long lines every 10° (numbered), shorter at 5°
+    // and 2.5°; at ±90° (straight up / down) a small diamond instead
+    for (int i = -36; i <= 36; i++) {
         if (i == 0) continue;
         float deg = i * 2.5f;
+        if (abs(i) == 36) {
+            float down = hd - deg * PPD;
+            if (fabsf(down) > LADDER_WIN + 20) continue;
+            lv_point_t d[4] = {at(0, down - 12), at(12, down), at(0, down + 12), at(-12, down)};
+            poly(dc, d, 4, W);
+            lv_point_t din[4] = {at(0, down - 7), at(7, down), at(0, down + 7), at(-7, down)};
+            poly(dc, din, 4, i > 0 ? SKY_COL : GND_COL);   // hollow, in the colour behind it
+            continue;
+        }
         float down = hd - deg * PPD;
         if (fabsf(down) > LADDER_WIN) continue;
         float hw = (i % 4 == 0) ? 60.0f : (i % 2 == 0) ? 30.0f : 14.0f;
@@ -386,6 +419,146 @@ static void adi_draw_cb(lv_event_t* e) {
 }
 
 // ── Side tapes ───────────────────────────────────────────────────────────
+
+// Waterfall graph of a tape's history between x gx1..gx2, y y1..y2: newest
+// at the top, oldest at the bottom, value across (auto-scaled; the range is
+// marked on a small axis at the top and the bottom)
+static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, lv_coord_t gx2,
+                            lv_coord_t y1, lv_coord_t y2) {
+    if (gx2 - gx1 < 24 || y2 - y1 < 80) return;
+    const GraphHist& h = g_hist[s][side];
+    const uint8_t opts = screen_configs[s].nav_graph_opts[side];
+    // Stats take four rows at the bottom, if the tape is tall enough for them
+    const lv_coord_t STAT_ROW = 19;
+    const bool stats = (opts & NAV_GRAPH_STATS) && (y2 - y1) >= 80 + 4 * STAT_ROW + 40;
+    const lv_coord_t sy1 = y2 - 4 * STAT_ROW;               // top of the stats rows
+    if (stats) y2 = sy1 - 2;
+    const lv_coord_t ay1 = y1 + 19, ay2 = y2 - 19;          // axis lines; labels outside them
+
+    // Range of what's there, with a 10% margin
+    float lo = INFINITY, hi = -INFINITY;
+    for (int i = 0; i < h.count; i++) {
+        float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
+        if (!isfinite(v)) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (lo > hi) { lo = 0; hi = 1; }
+    float m = (hi - lo) * 0.1f;
+    if (m < 1e-3f) m = (fabsf(hi) > 1.0f ? fabsf(hi) * 0.05f : 0.5f);
+    lo -= m; hi += m;
+
+    // Background, axes and their end values
+    fill(dc, gx1, ay1, gx2, ay2, lv_color_black(), LV_OPA_20);
+    // Same decimals as the tape's value box (format_value_text): the tape's
+    // Decimals setting, else whole percentages or the field's usual decimals
+    const Tape& t = nav[s].tape[side];
+    int dp = screen_value_decimals(&screen_configs[s], side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE);
+    if (dp < 0) dp = strcmp(t.unit, "%") == 0 ? 0 : get_display_decimals(t.desc);
+    char blo[16], bhi[16];
+    snprintf(blo, sizeof(blo), "%.*f", dp, lo);
+    snprintf(bhi, sizeof(bhi), "%.*f", dp, hi);
+    for (int k = 0; k < 2; k++) {
+        lv_coord_t ay = k ? ay2 : ay1;
+        lv_coord_t ty = k ? ay2 + 1 : y1;                  // labels below / above the line
+        line(dc, {gx1, ay}, {gx2, ay}, DIM_COL, 1);
+        line(dc, {gx1, (lv_coord_t)(ay - 3)}, {gx1, (lv_coord_t)(ay + 3)}, DIM_COL, 1);
+        line(dc, {gx2, (lv_coord_t)(ay - 3)}, {gx2, (lv_coord_t)(ay + 3)}, DIM_COL, 1);
+        text(dc, gx1, ty, gx2, blo, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
+        text(dc, gx1, ty, gx2, bhi, &inter_16, DIM_COL, LV_TEXT_ALIGN_RIGHT);
+    }
+
+    // Grey guide lines down the graph: midway across the value axis, and at
+    // the latest reading
+    if (opts & NAV_GRAPH_CENTRE_LINE) {
+        lv_coord_t x = (gx1 + gx2) / 2;
+        line(dc, {x, ay1}, {x, ay2}, lv_color_make(0x70, 0x70, 0x70), 1);
+    }
+    if (opts & NAV_GRAPH_CURRENT_LINE) {
+        for (int i = 0; i < h.count; i++) {
+            float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
+            if (!isfinite(v)) continue;
+            lv_coord_t x = (lv_coord_t)lroundf(gx1 + (v - lo) * (gx2 - gx1) / (hi - lo));
+            line(dc, {x, ay1}, {x, ay2}, lv_color_make(0xB0, 0xB0, 0xB0), 1);
+            break;
+        }
+    }
+
+    // The line, broken where there was no data
+    const char* hex = screen_configs[s].nav_graph_color[side];
+    lv_color_t col = parse_hex_color(hex, lv_color_make(0x00, 0xE0, 0x40));
+    const float dy = (float)(ay2 - ay1) / (GRAPH_PTS - 1);
+    const float sx = (float)(gx2 - gx1) / (hi - lo);
+    lv_point_t prev = {0, 0};
+    bool have = false;
+    for (int i = 0; i < h.count; i++) {
+        float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
+        if (!isfinite(v)) { have = false; continue; }
+        lv_point_t p = {(lv_coord_t)lroundf(gx1 + (v - lo) * sx), (lv_coord_t)lroundf(ay1 + i * dy)};
+        if (have) line(dc, prev, p, col, 2);
+        prev = p;
+        have = true;
+    }
+
+    // Stats over what the graph shows (its time range): name left, value right
+    if (stats) {
+        float vals[GRAPH_PTS];
+        int n = 0;
+        double sum = 0;
+        for (int i = 0; i < h.count; i++) {
+            float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
+            if (isfinite(v)) { vals[n++] = v; sum += v; }
+        }
+        char b[4][16];
+        if (n == 0) {
+            for (int k = 0; k < 4; k++) strcpy(b[k], "--");
+        } else {
+            // Median: sort a copy (at most 100 values)
+            for (int i = 1; i < n; i++) {
+                float x = vals[i];
+                int j = i - 1;
+                while (j >= 0 && vals[j] > x) { vals[j + 1] = vals[j]; j--; }
+                vals[j + 1] = x;
+            }
+            float med = (n % 2) ? vals[n / 2] : 0.5f * (vals[n / 2 - 1] + vals[n / 2]);
+            snprintf(b[0], sizeof(b[0]), "%.*f", dp, (float)(sum / n));
+            snprintf(b[1], sizeof(b[1]), "%.*f", dp, med);
+            snprintf(b[2], sizeof(b[2]), "%.*f", dp, vals[0]);
+            snprintf(b[3], sizeof(b[3]), "%.*f", dp, vals[n - 1]);
+        }
+        static const char* const names[4] = {"Avg", "Med", "Min", "Max"};
+        fill(dc, gx1, sy1, gx2, sy1 + 4 * STAT_ROW, lv_color_black(), LV_OPA_40);
+        for (int k = 0; k < 4; k++) {
+            // The value gets the room it needs; the name what's left ("..." if short)
+            lv_coord_t ty = sy1 + k * STAT_ROW, x1 = gx1 + 2, x2 = gx2 - 2;
+            lv_coord_t vw = LV_MIN(text_w(b[k], &inter_16), x2 - x1);
+            text(dc, x2 - vw, ty, x2, b[k], &inter_16, lv_color_white(), LV_TEXT_ALIGN_RIGHT);
+            char nm[8];
+            fit_ellipsis(nm, sizeof(nm), names[k], &inter_16, x2 - x1 - vw - 4);
+            text(dc, x1, ty, x2 - vw - 4, nm, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
+        }
+    }
+}
+
+extern "C" void nav_graph_sample(int s, int side, float value) {
+    if (s < 0 || s >= NUM_SCREENS || side < 0 || side > 1) return;
+    ScreenConfig* c = &screen_configs[s];
+    if (!c->nav_graph_on[side]) return;
+    GraphHist& h = g_hist[s][side];
+    uint32_t sig = graph_sig(s, side);
+    if (sig != h.sig) { memset(&h, 0, sizeof(h)); h.sig = sig; }   // field or range changed
+    uint8_t r = c->nav_graph_range[side];
+    if (r > 5) r = 2;
+    const uint32_t interval = (uint32_t)GRAPH_RANGE_S[r] * 1000u / GRAPH_PTS;
+    const uint32_t now = millis();
+    if (h.count && now - h.last_ms < interval) return;
+    h.last_ms = now;
+    h.head = (h.head + 1) % GRAPH_PTS;
+    h.v[h.head] = value;
+    if (h.count < GRAPH_PTS) h.count++;
+    // Redraw the tape if it's built (the screen may not be shown)
+    if (nav[s].created && nav[s].tape[side].obj) lv_obj_invalidate(nav[s].tape[side].obj);
+}
 static void tape_draw_cb(lv_event_t* e) {
     int code = (int)(intptr_t)lv_event_get_user_data(e);
     NavScreen& n = nav[code >> 1];
@@ -408,6 +581,26 @@ static void tape_draw_cb(lv_event_t* e) {
     long i0 = (long)floorf(v_bot / minor) - 1;
     long i1 = (long)ceilf(v_top / minor) + 1;
     if (i1 - i0 > 100) i1 = i0 + 100;             // can't happen (tape <= 2.3 x TAPE_H); just in case
+
+    // Graph behind the tape (if on): from the screen edge to where the scale's
+    // numbers start, so it doesn't run under them
+    const int scr = code >> 1;
+    if (screen_configs[scr].nav_graph_on[side]) {
+        lv_coord_t lbl_w = 0;
+        for (long i = i0; i <= i1; i++) {
+            if (i % 2) continue;
+            float tv = i * minor;
+            lv_coord_t y = (lv_coord_t)lroundf(cy - (tv - v) * ppu);
+            if (y < a.y1 - 20 || y > a.y2 + 20) continue;
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.*f", dec, fabsf(tv) < minor / 4 ? 0.0f : tv);
+            lbl_w = LV_MAX(lbl_w, text_w(buf, &inter_24));
+        }
+        const lv_coord_t numbers = 16 + 6 + lbl_w + 6;   // ticks, gap, numbers, gap
+        if (side == 0) draw_tape_graph(dc, scr, side, a.x1 + 4, a.x2 - numbers, a.y1 + 22, a.y2 - 2);
+        else           draw_tape_graph(dc, scr, side, a.x1 + numbers, a.x2 - 4, a.y1 + 22, a.y2 - 2);
+    }
+
     for (long i = i0; i <= i1; i++) {
         float tv = i * minor;
         lv_coord_t y = (lv_coord_t)lroundf(cy - (tv - v) * ppu);
@@ -577,7 +770,7 @@ static void confirm_ok_cb(lv_event_t* e) {
         Serial.println("[NAV] Set level: no attitude data, not changed");
         return;
     }
-    attitude_set_level(p, r);
+    attitude_set_level_from(p, r, screen_configs[s].nav_att_path[0], screen_configs[s].nav_att_path[1]);
     lv_obj_set_style_bg_color(nav[s].set_btn, SET_BTN_OK, 0);
     lv_timer_create(set_btn_restore_cb, 1000, nav[s].set_btn);
 }
@@ -630,9 +823,10 @@ static lv_obj_t* small_label(lv_obj_t* parent, int x, int y, int w, const lv_fon
 }
 
 // Value fonts, largest first, and each one's size in px
-static const lv_font_t* const FIELD_FONTS[] = {&inter_48, &inter_32, &inter_24, &inter_16};
+static const lv_font_t* const FIELD_FONTS[] = {&inter_48, &inter_32, &inter_24, &inter_16, &inter_12};
+static const int FIELD_FONT_COUNT = sizeof(FIELD_FONTS) / sizeof(FIELD_FONTS[0]);
 static int font_px(const lv_font_t* f) {
-    return f == &inter_48 ? 48 : f == &inter_32 ? 32 : f == &inter_24 ? 24 : 16;
+    return f == &inter_48 ? 48 : f == &inter_32 ? 32 : f == &inter_24 ? 24 : f == &inter_16 ? 16 : 12;
 }
 
 // Set a field's value: in its font, or the largest smaller one that fits
@@ -640,16 +834,17 @@ static int font_px(const lv_font_t* f) {
 // below the label row
 static void set_field_value(Field& f, const char* txt) {
     lv_coord_t max_w = f.w - 12;
-    const lv_font_t* font = FIELD_FONTS[3];
+    const lv_font_t* font = FIELD_FONTS[FIELD_FONT_COUNT - 1];
     bool started = false;
     for (const lv_font_t* c : FIELD_FONTS) {
         if (c == f.font) started = true;
         if (!started) continue;
         font = c;
-        if (text_w(txt, c) <= max_w) break;
+        if (f.fixed || text_w(txt, c) <= max_w) break;      // fixed: the chosen font, always
     }
     char buf[32];
-    value_fit_text(buf, sizeof(buf), txt, font, max_w);
+    if (f.fixed) snprintf(buf, sizeof(buf), "%s", txt);    // as it is (the label clips anything wider)
+    else value_fit_text(buf, sizeof(buf), txt, font, max_w);
     if (lv_obj_get_style_text_font(f.val, 0) != font) lv_obj_set_style_text_font(f.val, font, 0);
     lv_label_set_text(f.val, buf);
     // Digits run from the baseline up about 0.73 em
@@ -673,6 +868,7 @@ static void layout_label_row(Field& f) {
 static void make_field(lv_obj_t* parent, Field& f, int x, int y, int w, int h,
                        bool overlay, lv_color_t val_col, const lv_font_t* font) {
     f.x = x; f.y = y; f.w = w; f.h = h; f.font = font;
+    f.fixed = overlay;                 // corner overlays keep their size's font
     f.box = plain_obj(parent, x, y, w, h);
     lv_obj_set_style_radius(f.box, overlay ? 8 : 6, 0);
     if (overlay) {
@@ -886,7 +1082,14 @@ extern "C" void nav_display_set_attitude(int s, float pitch_deg, float roll_deg,
     NavScreen& n = nav[s];
     if (isnan(pitch_deg) || isnan(roll_deg)) valid = 0;
     bool v = valid != 0;
-    if (v == n.att_valid && (!v || (fabsf(pitch_deg - n.pitch) < 0.05f && fabsf(roll_deg - n.roll) < 0.05f)))
+    // Redraw only for a change of about a pixel on the glass. The indicator is
+    // the biggest area on any screen (~365 KB), and each redraw is copied into
+    // the PSRAM frame buffer while the panel's DMA is reading it, so needless
+    // redraws (sensor noise on a still boat) show up as background flicker.
+    // Pitch: PPD px/deg, so 0.15 deg ~ 1.2 px. Roll: the horizon's ends are
+    // ~238 px out, so 0.25 deg ~ 1 px there. Compared with the last value
+    // drawn, so slow drift still gets drawn once it adds up.
+    if (v == n.att_valid && (!v || (fabsf(pitch_deg - n.pitch) < 0.15f && fabsf(roll_deg - n.roll) < 0.25f)))
         return;
     n.att_valid = v;
     if (v) { n.pitch = pitch_deg; n.roll = roll_deg; }
@@ -938,7 +1141,12 @@ extern "C" void nav_display_set_heading(int s, float heading_deg, const char* de
     if (fresh) {
         heading_deg = fmodf(heading_deg, 360.0f);
         if (heading_deg < 0) heading_deg += 360.0f;
-        if (!t.has_value || fabsf(heading_deg - t.value) >= 0.1f) { t.value = heading_deg; changed = true; }
+        // About a pixel of tape movement (HDG_PPD px/deg); the readout text
+        // is compared separately below. Shortest way round, so 359.9 -> 0.1
+        // counts as 0.2 deg, not 359.8.
+        float dh = fabsf(heading_deg - t.value);
+        if (dh > 180.0f) dh = 360.0f - dh;
+        if (!t.has_value || dh >= 0.2f) { t.value = heading_deg; changed = true; }
         t.has_value = true;
         // Whole degrees, 3 digits ("045°"), unless decimals are chosen
         int dp = screen_value_decimals(&screen_configs[s], NAV_HEADING);

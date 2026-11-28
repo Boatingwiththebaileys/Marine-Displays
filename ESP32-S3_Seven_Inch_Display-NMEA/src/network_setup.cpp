@@ -159,7 +159,11 @@ static String safeStr(const char* s, size_t maxlen = 128) {
 // Minimal HTML style used by the configuration web pages.
 // Stored as a plain const char[] so the data stays in flash (.rodata)
 // instead of being heap-copied like a const String would be (~2.8 KB saved).
+// Starts with the character set: the pages contain UTF-8 ("°", "—"), and
+// without it browsers read them as Latin-1 ("Â°"). Every page puts this
+// straight after <head>.
 static const char STYLE[] PROGMEM = R"rawliteral(
+<meta charset='UTF-8'>
 <style>
 body{font-family:Arial,Helvetica,sans-serif;background:#fff;color:#111}
 .container{max-width:900px;margin:0 auto;padding:12px}
@@ -354,6 +358,8 @@ unsigned long g_config_page_last_seen = 0;
 // SK WebSocket connection.
 static std::vector<String> g_iconFiles;
 static std::vector<String> g_bgFiles;
+
+const char* web_page_style() { return STYLE; }
 
 // Single shared HTML buffer for handle_gauges_page() and handle_gauges_screen().
 // Reserved at 8192 to exceed CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL (4096),
@@ -921,6 +927,11 @@ void load_preferences() {
                 strncpy(nav_field_color(&screen_configs[s], k), "#FFFFFF", 7);
             }
             screen_configs[s].nav_range[0] = screen_configs[s].nav_range[1] = 0.0f;
+            for (int g = 0; g < 2; ++g) {           // tape graphs: off, 1 minute, green
+                screen_configs[s].nav_graph_on[g] = 0;
+                screen_configs[s].nav_graph_range[g] = GRAPH_TIME_1M;
+                strncpy(screen_configs[s].nav_graph_color[g], "#00E040", 7);
+            }
             snprintf(screen_configs[s].nav_att_path[0], sizeof(screen_configs[s].nav_att_path[0]), "%d", (int)N2K_PITCH);
             snprintf(screen_configs[s].nav_att_path[1], sizeof(screen_configs[s].nav_att_path[1]), "%d", (int)N2K_ROLL);
         }
@@ -2048,6 +2059,11 @@ void handle_gauges_screen() {
         const char* ncol = nav_field_color(nc, k);
         html += "<div style='margin-bottom:4px;'><label>Value Color: <input name='nav_color_" + id + "' type='color' value='" + String(ncol[0] ? ncol : "#FFFFFF") + "'></label></div>";
         html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, k); html += "</div>";
+        if (k != NAV_HEADING) {   // a heading is 0-360: always positive
+            html += "<div style='margin-bottom:4px;'><label><input type='checkbox' name='nav_sign_" + id + "' value='1'";
+            if (nav_field_plus_sign(nc, k)) html += " checked";
+            html += "> Show +/- prefix</label> <small style='color:#888'>e.g. pitch +20.0, not 20.0</small></div>";
+        }
         if (k >= NAV_ADI_TL && k <= NAV_ADI_BR) {
             uint8_t cs = nc->nav_corner_size[k - NAV_ADI_TL];
             html += "<div style='margin-bottom:4px;'><label>Size: <select name='nav_csize_" + id + "'>";
@@ -2062,6 +2078,36 @@ void handle_gauges_screen() {
         if (k == NAV_LEFT_TAPE || k == NAV_RIGHT_TAPE) {
             html += "<div style='margin-bottom:4px;'><label>Tape Range: <input name='nav_range_" + id + "' type='number' step='any' min='0' value='" + String(nc->nav_range[k]) + "' style='width:80px'></label> "
                     "<small style='color:#888'>span of values shown down the tape; 0 = automatic</small></div>";
+            // Waterfall graph behind the tape
+            html += "<div style='margin-bottom:4px;'><label><input type='checkbox' name='nav_gon_" + id + "' value='1'";
+            if (nc->nav_graph_on[k]) html += " checked";
+            html += "> Show graph</label> <small style='color:#888'>the value over time, newest at the top</small></div>";
+            {
+                static const struct { uint8_t bit; const char* name; const char* tip; } gopts[3] = {
+                    {NAV_GRAPH_CENTRE_LINE,  "Show centre line",  "grey line midway across the graph"},
+                    {NAV_GRAPH_CURRENT_LINE, "Show current line", "grey line at the latest reading"},
+                    {NAV_GRAPH_STATS,        "Show stats",        "average, median, min and max over the time range, at the bottom"}};
+                html += "<div style='margin-bottom:4px;display:flex;gap:4px 14px;flex-wrap:wrap;'>";
+                for (const auto& o : gopts) {
+                    html += "<label title='" + String(o.tip) + "'><input type='checkbox' name='nav_gopt_" + String(o.bit) + "_" + id + "' value='1'";
+                    if (nc->nav_graph_opts[k] & o.bit) html += " checked";
+                    html += "> " + String(o.name) + "</label>";
+                }
+                html += "</div>";
+            }
+            html += "<div style='margin-bottom:4px;'><label>Graph Time Range: <select name='nav_grange_" + id + "'>";
+            {
+                static const char* const trNames[] = {"10 seconds","30 seconds","1 minute","5 minutes","10 minutes","30 minutes"};
+                uint8_t gr = nc->nav_graph_range[k] <= 5 ? nc->nav_graph_range[k] : GRAPH_TIME_1M;
+                for (int tr = 0; tr < 6; tr++) {
+                    html += "<option value='" + String(tr) + "'";
+                    if (gr == tr) html += " selected";
+                    html += ">" + String(trNames[tr]) + "</option>";
+                }
+            }
+            html += "</select></label> ";
+            html += "<label>Graph Color: <input name='nav_gcol_" + id + "' type='color' value='" +
+                    String(nc->nav_graph_color[k][0] ? nc->nav_graph_color[k] : "#00E040") + "'></label></div>";
         }
         html += "</div>";
     }
@@ -2368,6 +2414,10 @@ void handle_save_gauges() {
                                 char* p = nav_field_path(nc, k);
                                 strncpy(p, v.c_str(), 127);
                                 p[127] = '\0';
+                                // "+" prefix: sent with the field's settings (an
+                                // unticked box isn't sent, so it's read as off)
+                                nav_set_field_plus_sign(nc, k, k != NAV_HEADING &&
+                                                        config_server.hasArg("nav_sign_" + id));
                             }
                             if (config_server.hasArg("nav_color_" + id)) {
                                 char* c = nav_field_color(nc, k);
@@ -2377,6 +2427,21 @@ void handle_save_gauges() {
                             if (k < 2 && config_server.hasArg("nav_range_" + id)) {
                                 float r = config_server.arg("nav_range_" + id).toFloat();
                                 nc->nav_range[k] = (isnan(r) || r < 0) ? 0.0f : r;
+                                // Tape graph (sent with the tape's settings; an
+                                // unticked box isn't sent, so it's read as off)
+                                nc->nav_graph_on[k] = config_server.hasArg("nav_gon_" + id) ? 1 : 0;
+                                uint8_t gopts = 0;
+                                for (uint8_t bit : {(uint8_t)NAV_GRAPH_CENTRE_LINE, (uint8_t)NAV_GRAPH_CURRENT_LINE, (uint8_t)NAV_GRAPH_STATS})
+                                    if (config_server.hasArg("nav_gopt_" + String(bit) + "_" + id)) gopts |= bit;
+                                nc->nav_graph_opts[k] = gopts;
+                                if (config_server.hasArg("nav_grange_" + id)) {
+                                    int gr = config_server.arg("nav_grange_" + id).toInt();
+                                    nc->nav_graph_range[k] = (uint8_t)((gr < 0 || gr > 5) ? GRAPH_TIME_1M : gr);
+                                }
+                                if (config_server.hasArg("nav_gcol_" + id)) {
+                                    strncpy(nc->nav_graph_color[k], config_server.arg("nav_gcol_" + id).c_str(), 7);
+                                    nc->nav_graph_color[k][7] = '\0';
+                                }
                             }
                         }
                         for (int k = NAV_ADI_TL; k <= NAV_ADI_BR; k++) {   // corner sizes
@@ -3710,7 +3775,7 @@ void setup_network() {
                 config_server.send(200, "text/plain", "No pitch or roll data from this screen's saved sources, so the level was not changed.");
                 return;
             }
-            attitude_set_level(p, r);
+            attitude_set_level_from(p, r, screen_configs[s].nav_att_path[0], screen_configs[s].nav_att_path[1]);
             config_server.send(200, "text/plain", "Level set: current pitch and roll saved as the zero reference.");
             return;
         }
@@ -3729,7 +3794,7 @@ void setup_network() {
                 config_server.send(200, "text/plain", "No pitch or roll data from this screen's saved sources, so the level was not changed.");
                 return;
             }
-            attitude_set_level(v[0], v[1]);
+            attitude_set_level_from(v[0], v[1], screen_src_path(s, 0).c_str(), screen_src_path(s, 1).c_str());
             config_server.send(200, "text/plain", "Level set: current pitch and roll saved as the zero reference.");
             return;
         }

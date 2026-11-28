@@ -178,6 +178,13 @@ typedef struct {
 	char nav_corner_color[4][8];
 	uint8_t value_decimals_ext[VALUE_SLOTS - VALUE_SLOTS_BASE];   // value slots 8-11
 	uint8_t nav_corner_size[4];                   // corner fields: 0 Large, 1 Medium, 2 Small
+	// ── Added for the Navigation tape graphs ─────────────────────────────
+	uint8_t nav_graph_on[2];                      // waterfall graph behind the left / right tape
+	uint8_t nav_graph_range[2];                   // its time span: GraphTimeRange
+	char nav_graph_color[2][8];                   // its line colour, #RRGGBB ("" = green)
+	uint8_t nav_graph_opts[2];                    // NAV_GRAPH_* flags
+	// ── Added for the Navigation "+" prefix ──────────────────────────────
+	uint16_t nav_plus_sign;                       // bit k (NAV_*): "+" before positive values
 	// Add more fields as needed — at the end, and see SCREEN_CONFIG_V1_SIZE
 } __attribute__((packed)) ScreenConfig;
 
@@ -189,11 +196,21 @@ typedef struct {
 #define SCREEN_CONFIG_V3_SIZE (offsetof(ScreenConfig, nav_att_path))
 #define SCREEN_CONFIG_V4_SIZE (offsetof(ScreenConfig, nav_corner_path))
 #define SCREEN_CONFIG_V5_SIZE (offsetof(ScreenConfig, nav_corner_size))
+#define SCREEN_CONFIG_V6_SIZE (offsetof(ScreenConfig, nav_graph_on))
+#define SCREEN_CONFIG_V7_SIZE (offsetof(ScreenConfig, nav_graph_opts))
+#define SCREEN_CONFIG_V8_SIZE (offsetof(ScreenConfig, nav_plus_sign))
 static inline int screen_config_known_size(size_t n) {
 	return n == sizeof(ScreenConfig) || n == SCREEN_CONFIG_V1_SIZE ||
 	       n == SCREEN_CONFIG_V2_SIZE || n == SCREEN_CONFIG_V3_SIZE ||
-	       n == SCREEN_CONFIG_V4_SIZE || n == SCREEN_CONFIG_V5_SIZE;
+	       n == SCREEN_CONFIG_V4_SIZE || n == SCREEN_CONFIG_V5_SIZE ||
+	       n == SCREEN_CONFIG_V6_SIZE || n == SCREEN_CONFIG_V7_SIZE ||
+	       n == SCREEN_CONFIG_V8_SIZE;
 }
+
+// Navigation tape graph options (nav_graph_opts)
+#define NAV_GRAPH_CENTRE_LINE   0x01   // grey line midway across the value axis
+#define NAV_GRAPH_CURRENT_LINE  0x02   // grey line at the latest reading
+#define NAV_GRAPH_STATS         0x04   // average, median, min, max at the bottom
 
 // Navigation field k (NAV_*): its path and value colour, wherever they're kept
 static inline char* nav_field_path(ScreenConfig* c, int k) {
@@ -205,6 +222,16 @@ static inline char* nav_field_color(ScreenConfig* c, int k) {
 	if (k >= 0 && k < NAV_BASE_FIELDS) return c->nav_color[k];
 	if (k >= NAV_ADI_TL && k < NAV_FIELD_COUNT) return c->nav_corner_color[k - NAV_ADI_TL];
 	return NULL;
+}
+
+// Navigation field k (NAV_*): show "+" before positive values ("+20.0")
+static inline int nav_field_plus_sign(const ScreenConfig* c, int k) {
+	return c && k >= 0 && k < NAV_FIELD_COUNT && (c->nav_plus_sign & (1u << k)) != 0;
+}
+static inline void nav_set_field_plus_sign(ScreenConfig* c, int k, int on) {
+	if (!c || k < 0 || k >= NAV_FIELD_COUNT) return;
+	if (on) c->nav_plus_sign = (uint16_t)(c->nav_plus_sign | (1u << k));
+	else    c->nav_plus_sign = (uint16_t)(c->nav_plus_sign & ~(1u << k));
 }
 
 // ── Quad / Hex / Octo value slots ───────────────────────────────────────────

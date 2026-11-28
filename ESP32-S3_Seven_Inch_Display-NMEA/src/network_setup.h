@@ -42,6 +42,9 @@ void poll_wifi_scan();
 #define LABEL_SLOTS 12   // Navigation has 11 fields (NAV_*)
 const char* get_custom_label(int screen_idx, int slot);
 
+// The web pages' shared <style> block (for pages built in other files)
+const char* web_page_style();
+
 // Set this flag from any context to request apply_all_screen_visuals() be called
 // safely from loop() on the next iteration, avoiding LVGL access from HTTP handlers.
 extern volatile bool g_pending_visual_apply;

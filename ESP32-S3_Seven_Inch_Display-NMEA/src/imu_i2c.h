@@ -29,7 +29,16 @@ enum ImuSource : uint8_t {
 void imu_begin();                 // at start-up: load the setting and connect
 void imu_loop();                  // from loop(): read the sensor, reconnect if needed
 void imu_apply(uint8_t source);   // save the setting and switch to it now
+
+// How the sensor is mounted: which of its axes (as printed on the board)
+// points to the bow, and which points up. Axis: 0 +X, 1 -X, 2 +Y, 3 -Y,
+// 4 +Z, 5 -Z. The readings are turned into boat axes from it: X forward,
+// Y to port, Z up (the accelerometer, gyro and magnetometer are all in the
+// one chip, so one setting covers them). False if the two axes aren't at
+// right angles. A change clears the calibration (imu_calibration.h).
+bool imu_set_orientation(uint8_t fwd_axis, uint8_t up_axis);
 uint8_t imu_source();
+bool imu_active();                // a sensor is giving readings (ICM20948 found, or demonstration)
 
 // ── Data fields ──────────────────────────────────────────────────────────
 #define IMU_FIELD_FIRST 1200
@@ -50,6 +59,7 @@ inline bool imu_is_field_id(int id) { return imu_field_info(id) != nullptr; }
 bool imu_decimals_for_label(const char* label, uint8_t* decimals);
 const char* imu_abbrev_for_label(const char* label);
 const char* imu_sensor_name();                   // for the dropdown group: "ICM20948"
+int imu_angle_kind(int id);                      // DataAngleKind (nmea2000_config.h)
 
 // ── Data Setup page ──────────────────────────────────────────────────────
 void imu_settings_html(String& html);            // the "I2C" section, with its script

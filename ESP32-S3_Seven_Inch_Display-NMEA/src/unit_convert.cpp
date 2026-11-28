@@ -1,6 +1,7 @@
 #include "unit_convert.h"
 #include "nmea0183_fields.h"
 #include "imu_i2c.h"
+#include "nmea2000_config.h"   // data_field_angle_kind: rate of turn fields
 #include <math.h>
 
 UnitSystem unit_system = UNIT_NAUTICAL_METRIC;  // default: knots / °C / mbar
@@ -306,6 +307,12 @@ float convert_unit(float si_value, const String& si_unit, const String& path, St
     String effective_unit = si_unit;
     if (effective_unit.length() == 0) {
         effective_unit = infer_unit_from_path(path);
+    }
+
+    // Rate of turn (rad/s): shown in degrees a minute, as marine instruments do
+    if (effective_unit == "rad" && data_field_angle_kind(path, effective_unit) == DATA_ANGLE_RATE) {
+        out_unit = String("\xC2\xB0") + "/min";
+        return si_value * 57.2957795f * 60.0f;
     }
 
     // Depth / vessel dimension paths: convert m → ft for imperial, otherwise keep m

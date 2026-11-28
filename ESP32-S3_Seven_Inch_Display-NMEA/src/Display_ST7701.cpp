@@ -143,7 +143,7 @@ void LCD_addWindow(uint16_t Xstart, uint16_t Ystart, uint16_t Xend, uint16_t Yen
   // long enough for the DMA to run dry. That showed as the background
   // flickering on solid-colour screens whenever values changed. Short bands
   // keep each burst small, and the pause (no PSRAM access) lets it catch up.
-  const int BAND_ROWS = 8;
+  const int BAND_ROWS = 4;
   const size_t row_bytes = (size_t)(x1 - x0) * 2;   // RGB565
   for (int y = y0; y < y1; y += BAND_ROWS) {
     int y_end = y + BAND_ROWS < y1 ? y + BAND_ROWS : y1;

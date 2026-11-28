@@ -7,6 +7,13 @@
 // Global test mode flag: disables live data updates when true
 bool test_mode = false;
 #include <Arduino.h>
+
+// loop() task stack: 32 KB. The web config handlers run on this task
+// (synchronous WebServer) and handle_gauges_page() builds ~800 lines of HTML,
+// so its whole call depth comes off this stack. The Arduino default is 8 KB,
+// and -DCONFIG_ARDUINO_LOOP_STACK_SIZE in platformio.ini can't change it (the
+// SDK's sdkconfig.h overrides it). The [MEM] log prints how much is left.
+SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #include "I2C_Driver.h"
 #include "TCA9554PWR.h"
 #include "Display_ST7701.h"
@@ -30,6 +37,7 @@ bool test_mode = false;
 #include "screen_sources.h"
 #include "nmea0183_fields.h"
 #include "imu_i2c.h"
+#include "imu_cal_screen.h"
 #include "gauge_number_display.h"
 #include "graph_display.h"
 #include "position_display.h"
@@ -239,14 +247,15 @@ static String last_display_descriptions[5] = {"", "", "", "", ""};
 
 // Angle fields are shown with "°" in the value, and no separate unit:
 // directions (heading, course, bearing...) with at least 3 digits ("045°",
-// "045.3°"), other angles as "2.5°", rate of turn as "12°/min".
+// "045.3°"), other angles as "2.5°". Rate of turn isn't one of these: it's
+// a number with "°/min" in the label row (convert_unit does that).
 // deg: the value after convert_unit (degrees; °/s for a rate). si_unit: the
 // field's unit before conversion. decimals: the setting, -1 = automatic.
 // False if the field isn't an angle.
 static bool angle_value_text(const String& path, const String& si_unit, float deg, int decimals,
                              const char* desc, char* buf, size_t n) {
     int kind = data_field_angle_kind(path, si_unit);
-    if (kind == DATA_ANGLE_NONE) return false;
+    if (kind == DATA_ANGLE_NONE || kind == DATA_ANGLE_RATE) return false;
     if (isnan(deg)) { snprintf(buf, n, "--"); return true; }
     if (kind == DATA_ANGLE_BEARING) {
         int dp = decimals < 0 ? 0 : decimals;
@@ -254,12 +263,17 @@ static bool angle_value_text(const String& path, const String& si_unit, float de
         if (d < 0) d += 360.0f;
         if (d >= 360.0f - 0.5f * powf(10.0f, (float)-dp)) d = 0.0f;     // would round to 360
         snprintf(buf, n, "%0*.*f\xC2\xB0", dp ? 4 + dp : 3, dp, d);
-    } else if (kind == DATA_ANGLE_RATE) {
-        snprintf(buf, n, "%.*f\xC2\xB0/min", decimals < 0 ? 0 : decimals, deg * 60.0f);
     } else {
         snprintf(buf, n, "%.*f\xC2\xB0", decimals < 0 ? get_display_decimals(desc) : decimals, deg);
     }
     return true;
+}
+
+// A value with the Set Level offset taken off, if it's the pitch or roll
+// field the offset was set from (deg: after convert_unit, in degrees), so
+// data fields agree with the attitude indicators
+static float level_adjust(const String& path, float deg) {
+    return isnan(deg) ? deg : deg - attitude_level_offset_for(path.c_str());
 }
 
 // The SI unit a field's value is stored in (inferred from a custom path if
@@ -277,10 +291,11 @@ static bool path_text(int screen_idx, int slot, const String& path, String& text
     if (path.length() == 0) return false;
     {   // Angles
         String si = field_si_unit(path);
-        if (data_field_angle_kind(path, si) != DATA_ANGLE_NONE) {
+        int kind = data_field_angle_kind(path, si);
+        if (kind != DATA_ANGLE_NONE && kind != DATA_ANGLE_RATE) {
             float v = get_sensor_value_by_path(path);
             String u = si;
-            if (!isnan(v)) v = convert_unit(v, u, path, u);
+            if (!isnan(v)) v = level_adjust(path, convert_unit(v, u, path, u));
             desc = get_sensor_description_by_path(path);
             { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
             char b[24];
@@ -316,7 +331,7 @@ static void field_display(int screen_idx, int slot, const String& path, uint32_t
     float v = max_age_ms ? get_fresh_value_by_path(path, max_age_ms) : get_sensor_value_by_path(path);
     String si = field_si_unit(path);
     unit = si;
-    if (!isnan(v)) v = convert_unit(v, unit, path, unit);
+    if (!isnan(v)) v = level_adjust(path, convert_unit(v, unit, path, unit));
     desc = get_sensor_description_by_path(path);
     { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
     int dp = screen_value_decimals(&screen_configs[screen_idx], slot);
@@ -700,9 +715,11 @@ static void update_nav_display_for_screen(int screen_idx) {
     bool att_new = changed(NAV_FIELD_COUNT, cfg->nav_att_path[0]);
     att_new = changed(NAV_FIELD_COUNT + 1, cfg->nav_att_path[1]) || att_new;
     if (att_new) {
-        float pitch, roll, lvl_p, lvl_r;
+        float pitch, roll;
         int att_ok = nav_read_attitude(screen_idx, &pitch, &roll);
-        attitude_get_level(&lvl_p, &lvl_r);
+        // Less the Set Level offsets, if they were set from these sources
+        float lvl_p = attitude_level_offset_for(cfg->nav_att_path[0]);
+        float lvl_r = attitude_level_offset_for(cfg->nav_att_path[1]);
         nav_display_set_attitude(screen_idx, isnan(pitch) ? 0.0f : pitch - lvl_p,
                                  isnan(roll) ? 0.0f : roll - lvl_r, att_ok);
     }
@@ -719,7 +736,7 @@ static void update_nav_display_for_screen(int screen_idx) {
             si = field_si_unit(path);
             unit = si;
             desc = get_sensor_description_by_path(path);
-            if (!isnan(value)) value = convert_unit(value, unit, path, unit);
+            if (!isnan(value)) value = level_adjust(path, convert_unit(value, unit, path, unit));
             else convert_unit(0.0f, si, path, unit);         // the display unit, for the label row
         }
         const char* cl = get_custom_label(screen_idx, k);
@@ -729,13 +746,27 @@ static void update_nav_display_for_screen(int screen_idx) {
         bool is_angle = path.length() > 0 &&
             angle_value_text(path, si, value, screen_value_decimals(cfg, k), desc.c_str(), abuf, sizeof(abuf));
         if (is_angle) unit = "";
+        // "Show +/- prefix": "+" before positive numbers (text values, e.g.
+        // the time, are left alone below)
+        const bool plus = nav_field_plus_sign(cfg, k);
+        if (is_angle && plus) value_add_plus_sign(abuf, sizeof(abuf));
 
         switch (k) {
             case NAV_LEFT_TAPE:
             case NAV_RIGHT_TAPE: {
                 int side = (k == NAV_LEFT_TAPE) ? 0 : 1;
+                // With the prefix, format here what the tape would have
+                // formatted itself, and pass it as the text
+                char tbuf[24];
+                const char* ttxt = is_angle ? abuf : nullptr;
+                if (!is_angle && plus) {
+                    format_value_text(tbuf, sizeof(tbuf), value, unit.c_str(), desc.c_str(),
+                                      screen_value_decimals(cfg, k));
+                    value_add_plus_sign(tbuf, sizeof(tbuf));
+                    ttxt = tbuf;
+                }
                 nav_display_set_tape(screen_idx, side, value, cfg->nav_range[side], unit.c_str(), desc.c_str(),
-                                     is_angle ? abuf : nullptr);
+                                     ttxt);
                 break;
             }
             case NAV_HEADING:
@@ -755,6 +786,7 @@ static void update_nav_display_for_screen(int screen_idx) {
                 char buf[32];
                 format_value_text(buf, sizeof(buf), value, unit.c_str(), desc.c_str(),
                                   screen_value_decimals(cfg, k));
+                if (plus) value_add_plus_sign(buf, sizeof(buf));
                 nav_display_set_field(screen_idx, k, buf, unit.c_str(), desc.c_str());
                 break;
             }
@@ -1049,8 +1081,8 @@ extern "C" void update_needles_for_screen(int screen_num) {
         float att_pitch = src_value(screen_idx, ATT_SRC_PITCH, 0, true);
         float att_roll  = src_value(screen_idx, ATT_SRC_ROLL, 0, true);
         float att_rot   = src_value(screen_idx, ATT_SRC_ROT, 0, true);   // rad/s fields → °/s
-        float lvl_p, lvl_r;
-        attitude_get_level(&lvl_p, &lvl_r);
+        float lvl_p = attitude_level_offset_for(screen_src_path(screen_idx, ATT_SRC_PITCH).c_str());
+        float lvl_r = attitude_level_offset_for(screen_src_path(screen_idx, ATT_SRC_ROLL).c_str());
         attitude_display_update(screen_idx, isnan(att_pitch) ? 0.0f : att_pitch - lvl_p,
                                 isnan(att_roll) ? 0.0f : att_roll - lvl_r, isnan(att_rot) ? 0.0f : att_rot);
         return;
@@ -1544,21 +1576,26 @@ void loop() {
     // reading while the settings page is open (its live readout uses it).
     // Same task as the touch screen and IO expander, which share the bus.
     imu_loop();
+    imu_cal_screen_update();   // the calibration steps on the display, while one is running
     poll_wifi_scan();   // collect background WiFi scan results without blocking
 
     // Internal RAM once a minute, so logs show how close to the limit it runs
     static unsigned long last_mem_log = 0;
     if (millis() - last_mem_log >= 60000) {
         last_mem_log = millis();
-        Serial.printf("[MEM] iRAM=%u largest=%u min=%u\n",
+        // loop_stack_free: the least loop() stack left unused so far (bytes)
+        Serial.printf("[MEM] iRAM=%u largest=%u min=%u loop_stack_free=%u\n",
                       heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                      heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+                      heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)uxTaskGetStackHighWaterMark(NULL));
     }
 
 #ifdef ENABLE_RGB_DIAG
-    // Panel timing every 5 s. A frame is ~34 ms at 12 MHz; a gap well over
-    // that means the panel's DMA ran short of PSRAM bandwidth (seen as flicker).
+    // Panel timing every 5 s. A frame is ~34 ms at 12 MHz. max_gap only shows
+    // how late the frame-done interrupt ran: the panel keeps its own timing
+    // when its DMA runs short of PSRAM bandwidth, so the flicker that causes
+    // doesn't show here.
     static unsigned long last_rgb_log = 0;
     if (millis() - last_rgb_log >= 5000) {
         last_rgb_log = millis();
@@ -1720,6 +1757,25 @@ void loop() {
 
             update_needles_for_screen(current_screen);
             
+            // Navigation tape graphs: a sample for each, shown or not
+            // (nav_display.cpp keeps it only as often as its time range needs)
+            for (int ns = 0; ns < NUM_SCREENS; ns++) {
+                ScreenConfig* nc = &screen_configs[ns];
+                if (nc->display_type != DISPLAY_TYPE_NAV) continue;
+                for (int side = 0; side < 2; side++) {
+                    if (!nc->nav_graph_on[side]) continue;
+                    String p = String(nav_field_path(nc, side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE));
+                    p.trim();
+                    float v = NAN;
+                    if (p.length() && p != "0") {
+                        v = get_fresh_value_by_path(p, NAV_STALE_MS);
+                        String u = get_sensor_unit_by_path(p);
+                        if (!isnan(v)) v = level_adjust(p, convert_unit(v, u, p, u));   // as the tape shows it
+                    }
+                    nav_graph_sample(ns, side, v);
+                }
+            }
+
             // Background graph data collection for non-visible graph screens
             // This ensures PSRAM buffers keep accumulating data even when swiped away
             for (int bg = 0; bg < NUM_SCREENS; bg++) {

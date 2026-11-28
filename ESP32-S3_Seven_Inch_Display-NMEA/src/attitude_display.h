@@ -28,6 +28,17 @@ void attitude_calibrate_level(void);
 void attitude_get_level(float *pitch_deg, float *roll_deg);
 void attitude_set_level(float pitch_deg, float roll_deg);
 
+// Set Level, recording which data fields (stored paths) the pitch and roll
+// were read from. The offsets then apply to those fields wherever they're
+// shown: the attitude indicators and any data field (see
+// attitude_level_offset_for), so they all agree.
+void attitude_set_level_from(float pitch_deg, float roll_deg, const char* pitch_path, const char* roll_path);
+
+// The Set Level offset (degrees) to subtract from a value of this field: the
+// pitch offset for the pitch field it was taken from, the roll offset for
+// the roll field, else 0.
+float attitude_level_offset_for(const char* path);
+
 // Clear calibration offsets back to zero (returns to raw N2K data).  Persisted to NVS.
 void attitude_clear_calibration(void);
 

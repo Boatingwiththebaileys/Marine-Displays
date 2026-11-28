@@ -400,7 +400,7 @@ N2kField n2k_field_from_stored(const String& stored) {
 
 int data_field_angle_kind(const String& stored, const String& unit) {
     uint16_t id = data_field_id_from_stored(stored);
-    if (id >= IMU_FIELD_FIRST) return DATA_ANGLE_NONE;      // I2C sensor: no angles
+    if (id >= IMU_FIELD_FIRST) return imu_angle_kind(id);
     if (id >= N0183_FIELD_FIRST) return n0183_angle_kind(id);
     switch (id) {
         case N2K_HEADING: case N2K_COG: case N2K_WPT_BEARING:

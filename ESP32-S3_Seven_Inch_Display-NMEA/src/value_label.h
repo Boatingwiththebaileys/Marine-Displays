@@ -11,6 +11,7 @@
 #include "unit_convert.h"   // format_display_value
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>   // strtod
 #include <math.h>
 
 // Largest first. The configured font is always one of these.
@@ -86,4 +87,16 @@ static inline void format_value_text(char* buf, size_t n, float value, const cha
     if (decimals >= 0) { snprintf(buf, n, "%.*f", decimals, value); return; }
     if (format_if_percent(buf, n, value, unit)) return;
     format_display_value(buf, n, value, description);
+}
+
+// With "Show +/- prefix", a number always has a sign: "+" before one that
+// has none ("20.0" -> "+20.0", "0" -> "+0"). Negatives already start with
+// "-", including those that round to zero ("-0.0"). Left alone: "--" and
+// text values.
+static inline void value_add_plus_sign(char* buf, size_t n) {
+    if (!buf || buf[0] < '0' || buf[0] > '9') return;
+    size_t len = strlen(buf);
+    if (len + 2 > n) return;                    // no room: leave it as it is
+    memmove(buf + 1, buf, len + 1);
+    buf[0] = '+';
 }

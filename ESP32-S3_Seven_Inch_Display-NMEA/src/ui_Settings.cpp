@@ -5,6 +5,8 @@
 #include <WiFi.h>
 
 #include "network_setup.h"
+#include "imu_i2c.h"            // imu_active
+#include "imu_calibration.h"    // the calibration buttons
 
 #include <Preferences.h>
 
@@ -185,10 +187,63 @@ extern "C" void update_ip_address(void)
     }
 }
 
+// ── Motion sensor (IMU) calibration, on the right of the panel ──────────
+// Shown only while an IMU is giving readings; the buttons start the same
+// guided steps as the web page (imu_cal_screen.cpp shows them full-screen).
+static lv_obj_t *ui_ImuGroup = NULL, *ui_ImuStatus = NULL;
+
+static void imu_update_group(void)
+{
+    if (!ui_ImuGroup) return;
+    if (!imu_active()) { lv_obj_add_flag(ui_ImuGroup, LV_OBJ_FLAG_HIDDEN); return; }
+    lv_obj_clear_flag(ui_ImuGroup, LV_OBJ_FLAG_HIDDEN);
+    char b[96];
+    snprintf(b, sizeof(b), "Level: %s\nCompass: %s",
+             imu_cal_level_saved() ? "calibrated" : "not calibrated",
+             imu_cal_is_saved() ? "calibrated" : "not calibrated");
+    if (strcmp(lv_label_get_text(ui_ImuStatus), b) != 0) lv_label_set_text(ui_ImuStatus, b);
+}
+
+static void imu_build_group(lv_obj_t *parent)
+{
+    ui_ImuGroup = lv_obj_create(parent);
+    lv_obj_remove_style_all(ui_ImuGroup);
+    lv_obj_set_size(ui_ImuGroup, 170, 220);
+    lv_obj_align(ui_ImuGroup, LV_ALIGN_RIGHT_MID, -14, 0);
+    lv_obj_clear_flag(ui_ImuGroup, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = lv_label_create(ui_ImuGroup);
+    lv_label_set_text(t, "Motion sensor (IMU)");
+    lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 0);
+
+    struct { const char *txt; int y; lv_event_cb_t cb; } btns[2] = {
+        {"Calibrate level",   30, [](lv_event_t *) { imu_cal_start_level(); }},
+        {"Calibrate compass", 90, [](lv_event_t *) { imu_cal_start_compass(); }},
+    };
+    for (auto &b : btns) {
+        lv_obj_t *btn = lv_btn_create(ui_ImuGroup);
+        lv_obj_set_size(btn, 170, 50);
+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, b.y);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(0x1E7CF0), 0);
+        lv_obj_add_event_cb(btn, b.cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *l = lv_label_create(btn);
+        lv_label_set_text(l, b.txt);
+        lv_obj_center(l);
+    }
+    ui_ImuStatus = lv_label_create(ui_ImuGroup);
+    lv_label_set_text(ui_ImuStatus, "");
+    lv_obj_set_style_text_color(ui_ImuStatus, lv_color_hex(0xB0B0B0), 0);
+    lv_obj_align(ui_ImuStatus, LV_ALIGN_TOP_MID, 0, 152);
+    imu_update_group();
+}
+
 // Update all settings dropdowns to reflect current values
 // (in case they were changed via web interface while Settings screen is open)
 extern "C" void update_settings_values(void)
 {
+    imu_update_group();
+
     // Update IP address
     update_ip_address();
     
@@ -904,6 +959,9 @@ extern "C" void ui_Settings_screen_init(void)
         if (val > 255) val = 255;
         set_brightness_level((uint8_t)val);
     }, LV_EVENT_VALUE_CHANGED, NULL);
+
+    // Motion sensor calibration buttons (right-hand side)
+    imu_build_group(ui_SettingsPanel);
 
     // Instruction text
     lv_obj_t *instruction = lv_label_create(ui_SettingsPanel);

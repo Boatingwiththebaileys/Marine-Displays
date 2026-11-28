@@ -31,6 +31,7 @@ extern "C" {
 #endif
 
 // Custom Inter font declarations
+extern lv_font_t inter_12;   // Navigation corner fields, Small size
 extern lv_font_t inter_16;
 extern lv_font_t inter_24;
 extern lv_font_t inter_32;   // Navigation corner fields, Medium size

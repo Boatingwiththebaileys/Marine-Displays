@@ -37,6 +37,9 @@
 // ── Calibration offsets (stored in NVS) ──────────────────────────────
 static float g_cal_pitch = 0.0f;   // offset in degrees
 static float g_cal_roll  = 0.0f;
+// The fields the offsets were taken from (stored paths); PGN 127257 by default
+static char g_cal_pitch_src[128] = "130";
+static char g_cal_roll_src[128]  = "131";
 
 
 // ── Per-screen LVGL objects ──────────────────────────────────────────
@@ -90,6 +93,11 @@ void attitude_load_calibration(void) {
     if (prefs.begin("imu_cal", true)) {
         g_cal_pitch = prefs.getFloat("pitch", 0.0f);
         g_cal_roll  = prefs.getFloat("roll",  0.0f);
+        // Saved before the source was kept: it was PGN 127257
+        String ps = prefs.getString("psrc", String((int)N2K_PITCH));
+        String rs = prefs.getString("rsrc", String((int)N2K_ROLL));
+        snprintf(g_cal_pitch_src, sizeof(g_cal_pitch_src), "%s", ps.c_str());
+        snprintf(g_cal_roll_src, sizeof(g_cal_roll_src), "%s", rs.c_str());
         prefs.end();
         Serial.printf("[IMU] Calibration loaded: pitch=%.2f roll=%.2f\n", g_cal_pitch, g_cal_roll);
     }
@@ -100,32 +108,41 @@ void attitude_get_level(float *pitch_deg, float *roll_deg) {
     *roll_deg  = g_cal_roll;
 }
 
-void attitude_set_level(float pitch_deg, float roll_deg) {
+void attitude_set_level_from(float pitch_deg, float roll_deg, const char* pitch_path, const char* roll_path) {
     g_cal_pitch = isnan(pitch_deg) ? 0.0f : pitch_deg;
     g_cal_roll  = isnan(roll_deg)  ? 0.0f : roll_deg;
+    snprintf(g_cal_pitch_src, sizeof(g_cal_pitch_src), "%s", pitch_path ? pitch_path : "");
+    snprintf(g_cal_roll_src, sizeof(g_cal_roll_src), "%s", roll_path ? roll_path : "");
     Preferences prefs;
     if (prefs.begin("imu_cal", false)) {
         prefs.putFloat("pitch", g_cal_pitch);
         prefs.putFloat("roll",  g_cal_roll);
+        prefs.putString("psrc", g_cal_pitch_src);
+        prefs.putString("rsrc", g_cal_roll_src);
         prefs.end();
     }
-    Serial.printf("[ATTITUDE] Level set: pitch_offset=%.2f roll_offset=%.2f\n", g_cal_pitch, g_cal_roll);
+    Serial.printf("[ATTITUDE] Level set: pitch_offset=%.2f (%s) roll_offset=%.2f (%s)\n",
+                  g_cal_pitch, g_cal_pitch_src, g_cal_roll, g_cal_roll_src);
+}
+
+void attitude_set_level(float pitch_deg, float roll_deg) {
+    attitude_set_level_from(pitch_deg, roll_deg, g_cal_pitch_src, g_cal_roll_src);
+}
+
+float attitude_level_offset_for(const char* path) {
+    if (!path || !path[0]) return 0.0f;
+    if (g_cal_pitch != 0.0f && strcmp(path, g_cal_pitch_src) == 0) return g_cal_pitch;
+    if (g_cal_roll != 0.0f && strcmp(path, g_cal_roll_src) == 0) return g_cal_roll;
+    return 0.0f;
 }
 
 void attitude_calibrate_level(void) {
     // Snapshot the current N2K pitch/roll as the "level" reference
     float n2k_pitch = get_sensor_value_by_path(String((int)N2K_PITCH));  // radians
     float n2k_roll  = get_sensor_value_by_path(String((int)N2K_ROLL));   // radians
-    g_cal_pitch = isnan(n2k_pitch) ? 0.0f : n2k_pitch * 180.0f / M_PI;
-    g_cal_roll  = isnan(n2k_roll)  ? 0.0f : n2k_roll  * 180.0f / M_PI;
-
-    Preferences prefs;
-    if (prefs.begin("imu_cal", false)) {
-        prefs.putFloat("pitch", g_cal_pitch);
-        prefs.putFloat("roll",  g_cal_roll);
-        prefs.end();
-    }
-    Serial.printf("[ATTITUDE] Level set: pitch_offset=%.2f roll_offset=%.2f\n", g_cal_pitch, g_cal_roll);
+    attitude_set_level_from(isnan(n2k_pitch) ? 0.0f : n2k_pitch * 180.0f / M_PI,
+                            isnan(n2k_roll)  ? 0.0f : n2k_roll  * 180.0f / M_PI,
+                            String((int)N2K_PITCH).c_str(), String((int)N2K_ROLL).c_str());
 }
 
 void attitude_clear_calibration(void) {
