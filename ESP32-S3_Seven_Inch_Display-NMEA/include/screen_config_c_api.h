@@ -210,7 +210,16 @@ static inline int screen_config_known_size(size_t n) {
 // Navigation tape graph options (nav_graph_opts)
 #define NAV_GRAPH_CENTRE_LINE   0x01   // grey line midway across the value axis
 #define NAV_GRAPH_CURRENT_LINE  0x02   // grey line at the latest reading
-#define NAV_GRAPH_STATS         0x04   // average, median, min, max at the bottom
+// Bits 2-4: the stat shown in place of the bottom axis (NAV_STAT_*). Bit 2
+// alone was the old "Show stats" tick box, so that reads as Average.
+#define NAV_GRAPH_STAT_SHIFT    2
+#define NAV_GRAPH_STAT_MASK     0x1C
+enum { NAV_STAT_NONE = 0, NAV_STAT_AVG, NAV_STAT_MEDIAN, NAV_STAT_MIN, NAV_STAT_MAX,
+       NAV_STAT_RANGE, NAV_STAT_SD, NAV_STAT_COUNT };
+static inline int nav_graph_stat(uint8_t opts) {
+	int st = (opts & NAV_GRAPH_STAT_MASK) >> NAV_GRAPH_STAT_SHIFT;
+	return st < NAV_STAT_COUNT ? st : NAV_STAT_NONE;
+}
 
 // Navigation field k (NAV_*): its path and value colour, wherever they're kept
 static inline char* nav_field_path(ScreenConfig* c, int k) {

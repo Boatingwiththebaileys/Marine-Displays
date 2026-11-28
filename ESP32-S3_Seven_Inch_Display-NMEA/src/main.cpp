@@ -878,66 +878,32 @@ static void update_gauge_number_display_for_screen(int screen_num) {
 static void update_graph_display_for_screen(int screen_num) {
     if (screen_num < 1 || screen_num > 5) return;
     
-    int screen_idx = screen_num - 1;  // Convert to 0-based index
-    
-    // Get the configured Signal K path for the graph
-    String graph_path = String(screen_configs[screen_idx].number_path);  // Reuse number_path field
-    
-    // Helper lambda to get value and metadata for a path
-    auto get_path_data = [](const String& path, float& value, String& unit, String& description) {
-        if (path.length() == 0) {
-            value = 0.0f;
-            unit = "No Path";
-            description = "";
-            return false;
-        }
-        
-        // Get data directly by path
-        value = get_sensor_value_by_path(path);
-        unit = get_sensor_unit_by_path(path);
-        description = get_sensor_description_by_path(path);
-        
-        if (isnan(value)) {
-            unit = "N/A";
-            description = "";
-            return false;
-        }
-        
-        value = convert_unit(value, unit, path, unit);
-        return true;
-    };
-    
-    // "" or "0" = None: the series isn't drawn (graph_display.cpp)
-    if (graph_path == "0") graph_path = "";
+    const int s = screen_num - 1;
 
-    // Get graph data for first series
-    float graph_value = 0.0f;
-    String graph_unit = "";
-    String graph_description = "";
-    get_path_data(graph_path, graph_value, graph_unit, graph_description);
-    { const char* cl = get_custom_label(screen_idx, 0); if (cl[0]) graph_description = String(cl); }
-    if (graph_path.length() == 0) graph_value = NAN;
-
-    // Get graph data for second series (if configured)
-    String graph_path_2 = String(screen_configs[screen_idx].graph_path_2);
-    if (graph_path_2 == "0") graph_path_2 = "";
-    float graph_value_2 = NAN;
-    String graph_unit_2 = "";
-    String graph_description_2 = "";
-    if (graph_path_2.length() > 0) {
-        get_path_data(graph_path_2, graph_value_2, graph_unit_2, graph_description_2);
-        const char* cl = get_custom_label(screen_idx, 1);
-        if (cl[0]) graph_description_2 = String(cl);
+    // Series 1 is number_path, series 2 graph_path_2 ("" / "0" = None). Each
+    // is value slot k: its label override and Decimals setting.
+    const char* paths[2] = {screen_configs[s].number_path, screen_configs[s].graph_path_2};
+    char txt[2][24];
+    String unit[2], desc[2];
+    GraphSeries gs[2];
+    const GraphSeries* in[2] = {NULL, NULL};
+    for (int k = 0; k < 2; k++) {
+        String path = paths[k];
+        if (path.length() == 0 || path == "0") continue;
+        // As the value screens show it ("6.4", "045°"), and the number to graph
+        field_display(s, k, path, 0, txt[k], sizeof(txt[k]), unit[k], desc[k]);
+        float v = get_sensor_value_by_path(path);
+        if (!isnan(v)) {
+            String u = field_si_unit(path);
+            v = level_adjust(path, convert_unit(v, u, path, u));
+        }
+        gs[k].value = v;
+        gs[k].text = txt[k];
+        gs[k].unit = unit[k].c_str();
+        gs[k].label = desc[k].c_str();
+        in[k] = &gs[k];
     }
-
-    // Update graph display (adds new data point)
-    graph_display_update(screen_idx,
-                        graph_value,  
-                        graph_unit.c_str(), 
-                        graph_description.c_str(),
-                        graph_value_2,  // Pass NAN if not configured
-                        graph_unit_2.c_str(),
-                        graph_description_2.c_str());
+    graph_display_update(s, in[0], in[1]);
 }
 
 // Update both needles for the active screen using live Signal K sensor values

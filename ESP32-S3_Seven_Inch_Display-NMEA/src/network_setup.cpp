@@ -1914,10 +1914,6 @@ void handle_gauges_screen() {
     if (displayType == DISPLAY_TYPE_GRAPH) {
     html += "<h4>Graph Display Settings</h4>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
-    n2k_select(html, "graph_path_1_" + String(s), screen_configs[s].number_path);
-    html += "</label> <small style='color:#888'>None: no line or labels; the graph uses the space</small></div>";
-    label_input(html, s, 0, "e.g. Boat Speed");
     html += "<div style='margin-bottom:8px;'><label>Chart Type: <select name='graph_chart_type_" + String(s) + "'>";
     const char* ctNames[] = {"Line Chart","Bar Chart","Scatter Plot"};
     for (int ct = 0; ct < 3; ct++) {
@@ -1934,14 +1930,24 @@ void handle_gauges_screen() {
         html += ">" + String(trNames[tr]) + "</option>";
     }
     html += "</select></label></div>";
-    html += "<div style='margin-bottom:8px;'><label>Series 1 Color: <input name='graph_color_1_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_font_color[0] ? screen_configs[s].number_font_color : "#00FF00") + "'></label></div>";
-    html += "<h5 style='margin-top:16px;'>Second Data Series (Optional)</h5>";
+    html += "<h5 style='margin-top:16px;'>Series 1 (top)</h5>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field 2: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
+    n2k_select(html, "graph_path_1_" + String(s), screen_configs[s].number_path);
+    html += "</label> <small style='color:#888'>None: no line or label row; the graph uses the space</small></div>";
+    label_input(html, s, 0, "e.g. Boat Speed");
+    html += "<div style='margin-bottom:8px;'><label>Color: <input name='graph_color_1_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_font_color[0] ? screen_configs[s].number_font_color : "#00FF00") + "'></label> ";
+    decimals_select(html, s, 0);
+    html += " <small style='color:#888'>for the value and its axis (left)</small></div>";
+    html += "<h5 style='margin-top:16px;'>Series 2 (bottom, optional)</h5>";
+    flushHtml();
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "graph_path_2_" + String(s), screen_configs[s].graph_path_2);
     html += "</label></div>";
     label_input(html, s, 1, "e.g. Wind Speed");
-    html += "<div style='margin-bottom:8px;'><label>Series 2 Color: <input name='graph_color_2_" + String(s) + "' type='color' value='" + String(screen_configs[s].graph_color_2[0] ? screen_configs[s].graph_color_2 : "#FF0000") + "'></label></div>";
+    html += "<div style='margin-bottom:8px;'><label>Color: <input name='graph_color_2_" + String(s) + "' type='color' value='" + String(screen_configs[s].graph_color_2[0] ? screen_configs[s].graph_color_2 : "#FF0000") + "'></label> ";
+    decimals_select(html, s, 1);
+    html += " <small style='color:#888'>for the value and its axis (right)</small></div>";
     bool isCustomColorGraph = (String(screen_configs[s].background_path) == "Custom Color");
     html += "<div id='graph_bg_color_div_" + String(s) + "' style='margin-bottom:8px;display:" + String(isCustomColorGraph ? "block" : "none") + ";'>";
     html += "<label>Background Color: <input name='graph_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
@@ -2083,17 +2089,26 @@ void handle_gauges_screen() {
             if (nc->nav_graph_on[k]) html += " checked";
             html += "> Show graph</label> <small style='color:#888'>the value over time, newest at the top</small></div>";
             {
-                static const struct { uint8_t bit; const char* name; const char* tip; } gopts[3] = {
+                static const struct { uint8_t bit; const char* name; const char* tip; } gopts[2] = {
                     {NAV_GRAPH_CENTRE_LINE,  "Show centre line",  "grey line midway across the graph"},
-                    {NAV_GRAPH_CURRENT_LINE, "Show current line", "grey line at the latest reading"},
-                    {NAV_GRAPH_STATS,        "Show stats",        "average, median, min and max over the time range, at the bottom"}};
-                html += "<div style='margin-bottom:4px;display:flex;gap:4px 14px;flex-wrap:wrap;'>";
+                    {NAV_GRAPH_CURRENT_LINE, "Show current line", "grey line at the latest reading"}};
+                html += "<div style='margin-bottom:4px;display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center;'>";
                 for (const auto& o : gopts) {
                     html += "<label title='" + String(o.tip) + "'><input type='checkbox' name='nav_gopt_" + String(o.bit) + "_" + id + "' value='1'";
                     if (nc->nav_graph_opts[k] & o.bit) html += " checked";
                     html += "> " + String(o.name) + "</label>";
                 }
-                html += "</div>";
+                // The stat shown at the bottom of the graph, in place of its axis
+                static const char* const statNames[NAV_STAT_COUNT] = {
+                    "None", "Average", "Median", "Minimum", "Maximum", "Range (max - min)", "Standard deviation"};
+                const int st = nav_graph_stat(nc->nav_graph_opts[k]);
+                html += "<label title='over the graph time range, shown in place of the bottom axis'>Graph Stat: <select name='nav_gstat_" + id + "'>";
+                for (int i = 0; i < NAV_STAT_COUNT; i++) {
+                    html += "<option value='" + String(i) + "'";
+                    if (st == i) html += " selected";
+                    html += ">" + String(statNames[i]) + "</option>";
+                }
+                html += "</select></label></div>";
             }
             html += "<div style='margin-bottom:4px;'><label>Graph Time Range: <select name='nav_grange_" + id + "'>";
             {
@@ -2431,8 +2446,12 @@ void handle_save_gauges() {
                                 // unticked box isn't sent, so it's read as off)
                                 nc->nav_graph_on[k] = config_server.hasArg("nav_gon_" + id) ? 1 : 0;
                                 uint8_t gopts = 0;
-                                for (uint8_t bit : {(uint8_t)NAV_GRAPH_CENTRE_LINE, (uint8_t)NAV_GRAPH_CURRENT_LINE, (uint8_t)NAV_GRAPH_STATS})
+                                for (uint8_t bit : {(uint8_t)NAV_GRAPH_CENTRE_LINE, (uint8_t)NAV_GRAPH_CURRENT_LINE})
                                     if (config_server.hasArg("nav_gopt_" + String(bit) + "_" + id)) gopts |= bit;
+                                int st = config_server.hasArg("nav_gstat_" + id) ? config_server.arg("nav_gstat_" + id).toInt()
+                                                                                 : nav_graph_stat(nc->nav_graph_opts[k]);
+                                if (st < 0 || st >= NAV_STAT_COUNT) st = NAV_STAT_NONE;
+                                gopts |= (uint8_t)(st << NAV_GRAPH_STAT_SHIFT);
                                 nc->nav_graph_opts[k] = gopts;
                                 if (config_server.hasArg("nav_grange_" + id)) {
                                     int gr = config_server.arg("nav_grange_" + id).toInt();

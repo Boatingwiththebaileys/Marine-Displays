@@ -428,11 +428,7 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
     if (gx2 - gx1 < 24 || y2 - y1 < 80) return;
     const GraphHist& h = g_hist[s][side];
     const uint8_t opts = screen_configs[s].nav_graph_opts[side];
-    // Stats take four rows at the bottom, if the tape is tall enough for them
-    const lv_coord_t STAT_ROW = 19;
-    const bool stats = (opts & NAV_GRAPH_STATS) && (y2 - y1) >= 80 + 4 * STAT_ROW + 40;
-    const lv_coord_t sy1 = y2 - 4 * STAT_ROW;               // top of the stats rows
-    if (stats) y2 = sy1 - 2;
+    const int stat = nav_graph_stat(opts);                  // shown in place of the bottom axis
     const lv_coord_t ay1 = y1 + 19, ay2 = y2 - 19;          // axis lines; labels outside them
 
     // Range of what's there, with a 10% margin
@@ -458,7 +454,7 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
     char blo[16], bhi[16];
     snprintf(blo, sizeof(blo), "%.*f", dp, lo);
     snprintf(bhi, sizeof(bhi), "%.*f", dp, hi);
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k < (stat ? 1 : 2); k++) {             // a stat replaces the bottom axis
         lv_coord_t ay = k ? ay2 : ay1;
         lv_coord_t ty = k ? ay2 + 1 : y1;                  // labels below / above the line
         line(dc, {gx1, ay}, {gx2, ay}, DIM_COL, 1);
@@ -500,8 +496,9 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
         have = true;
     }
 
-    // Stats over what the graph shows (its time range): name left, value right
-    if (stats) {
+    // The chosen stat over what the graph shows (its time range), where the
+    // bottom axis labels would be and drawn like them: name left, value right
+    if (stat) {
         float vals[GRAPH_PTS];
         int n = 0;
         double sum = 0;
@@ -509,34 +506,40 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
             float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
             if (isfinite(v)) { vals[n++] = v; sum += v; }
         }
-        char b[4][16];
-        if (n == 0) {
-            for (int k = 0; k < 4; k++) strcpy(b[k], "--");
-        } else {
-            // Median: sort a copy (at most 100 values)
+        char b[16] = "--";
+        if (n > 0) {
+            // Sorted copy (at most 100 values) for the median, min and max
             for (int i = 1; i < n; i++) {
                 float x = vals[i];
                 int j = i - 1;
                 while (j >= 0 && vals[j] > x) { vals[j + 1] = vals[j]; j--; }
                 vals[j + 1] = x;
             }
-            float med = (n % 2) ? vals[n / 2] : 0.5f * (vals[n / 2 - 1] + vals[n / 2]);
-            snprintf(b[0], sizeof(b[0]), "%.*f", dp, (float)(sum / n));
-            snprintf(b[1], sizeof(b[1]), "%.*f", dp, med);
-            snprintf(b[2], sizeof(b[2]), "%.*f", dp, vals[0]);
-            snprintf(b[3], sizeof(b[3]), "%.*f", dp, vals[n - 1]);
+            const double mean = sum / n;
+            float r;
+            switch (stat) {
+                case NAV_STAT_MEDIAN: r = (n % 2) ? vals[n / 2] : 0.5f * (vals[n / 2 - 1] + vals[n / 2]); break;
+                case NAV_STAT_MIN:    r = vals[0]; break;
+                case NAV_STAT_MAX:    r = vals[n - 1]; break;
+                case NAV_STAT_RANGE:  r = vals[n - 1] - vals[0]; break;
+                case NAV_STAT_SD: {
+                    double ss = 0;
+                    for (int i = 0; i < n; i++) ss += (vals[i] - mean) * (vals[i] - mean);
+                    r = (float)sqrt(ss / n);
+                    break;
+                }
+                default:              r = (float)mean; break;
+            }
+            snprintf(b, sizeof(b), "%.*f", dp, r);
         }
-        static const char* const names[4] = {"Avg", "Med", "Min", "Max"};
-        fill(dc, gx1, sy1, gx2, sy1 + 4 * STAT_ROW, lv_color_black(), LV_OPA_40);
-        for (int k = 0; k < 4; k++) {
-            // The value gets the room it needs; the name what's left ("..." if short)
-            lv_coord_t ty = sy1 + k * STAT_ROW, x1 = gx1 + 2, x2 = gx2 - 2;
-            lv_coord_t vw = LV_MIN(text_w(b[k], &inter_16), x2 - x1);
-            text(dc, x2 - vw, ty, x2, b[k], &inter_16, lv_color_white(), LV_TEXT_ALIGN_RIGHT);
-            char nm[8];
-            fit_ellipsis(nm, sizeof(nm), names[k], &inter_16, x2 - x1 - vw - 4);
-            text(dc, x1, ty, x2 - vw - 4, nm, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
-        }
+        static const char* const names[NAV_STAT_COUNT] = {"", "Avg", "Med", "Min", "Max", "Range", "SD"};
+        // The value gets the room it needs; the name what's left ("..." if short)
+        const lv_coord_t ty = ay2 + 1;
+        lv_coord_t vw = LV_MIN(text_w(b, &inter_16), gx2 - gx1);
+        text(dc, gx2 - vw, ty, gx2, b, &inter_16, DIM_COL, LV_TEXT_ALIGN_RIGHT);
+        char nm[8];
+        fit_ellipsis(nm, sizeof(nm), names[stat], &inter_16, gx2 - gx1 - vw - 4);
+        if (nm[0]) text(dc, gx1, ty, gx2 - vw - 4, nm, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
     }
 }
 
