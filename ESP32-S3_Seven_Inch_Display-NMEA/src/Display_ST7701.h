@@ -5,11 +5,11 @@
 // it's driven purely by the RGB timing signals. Reset and backlight are on the
 // CH422G IO expander (see TCA9554PWR.h).
 //
-// The UI is the 480x480 layout from the original 4" (ESP32-S3-Touch-LCD-4) firmware. LVGL renders at
-// 480x480 and
-// the flush copies it into the middle of the 800x480 frame buffer; the bars
-// either side stay black. Touch coordinates are shifted back the same way in
-// LVGL_Driver.cpp.
+// LVGL draws the whole 800x480 panel. Screens laid out for the original
+// 480x480 UI (from the 4" ESP32-S3-Touch-LCD-4 firmware) sit in a 480x480
+// area centred on the screen (see ui_screen_body() in ui.c); the wide screens
+// (Quad/Hex/Octo values, Graph, Compass, Attitude, Anchor, AIS, Wind) use the
+// full width.
 #pragma once
 #include <inttypes.h>
 
@@ -34,9 +34,9 @@
 #define PANEL_V_RES                               (480)
 
 // ── Logical UI (what LVGL and the rest of the firmware see) ─────────────────
-#define ESP_PANEL_LCD_WIDTH                       (480)
+#define ESP_PANEL_LCD_WIDTH                       (800)
 #define ESP_PANEL_LCD_HEIGHT                      (480)
-#define UI_X_OFFSET                               ((PANEL_H_RES - ESP_PANEL_LCD_WIDTH) / 2)   // 160
+#define UI_X_OFFSET                               ((PANEL_H_RES - ESP_PANEL_LCD_WIDTH) / 2)   // 0
 #define UI_Y_OFFSET                               ((PANEL_V_RES - ESP_PANEL_LCD_HEIGHT) / 2)  // 0
 
 // ── RGB timing (Waveshare BOARD_WAVESHARE_ESP32_S3_TOUCH_LCD_7) ─────────────
@@ -85,10 +85,8 @@ uint32_t get_vsync_max_gap_us();
 void reset_vsync_stats();
 
 void LCD_Init();
-// Draws an area given in UI (480x480) coordinates; offsets it onto the panel.
+// Draws an area given in UI coordinates; offsets it onto the panel.
 void LCD_addWindow(uint16_t Xstart, uint16_t Ystart, uint16_t Xend, uint16_t Yend, uint8_t* color);
-// Fills the panel areas left and right of the UI with one RGB565 colour.
-void LCD_FillSideBars(uint16_t color565);
 
 // Backlight: this board only switches it on/off (CH422G EXIO2); no PWM.
 // Any Light > 0 is "on".

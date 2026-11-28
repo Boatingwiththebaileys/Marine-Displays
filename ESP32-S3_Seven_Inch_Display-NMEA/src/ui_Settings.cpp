@@ -292,14 +292,11 @@ static void swipe_up_event_cb(lv_event_t *e)
         // Check for upward swipe (delta_y < -50 and mostly vertical)
         if (delta_y < -50 && abs(delta_y) > abs(delta_x)) {
             // Return to the screen that was active before settings opened
-            lv_obj_t* target_screen = ui_Screen1;  // Default to Screen1
-            switch(previous_screen_before_settings) {
-                case 1: target_screen = ui_Screen1; break;
-                case 2: target_screen = ui_Screen2; break;
-                case 3: target_screen = ui_Screen3; break;
-                case 4: target_screen = ui_Screen4; break;
-                case 5: target_screen = ui_Screen5; break;
-            }
+            // Back to the screen Settings was opened from, unless it has
+            // been set to None meanwhile (from the web page).
+            int back = previous_screen_before_settings;
+            if (back < 1 || back > 5 || !ui_screen_enabled(back - 1)) back = ui_first_enabled_screen();
+            lv_obj_t* target_screen = ui_screen_obj(back - 1);
             lv_scr_load_anim(target_screen, LV_SCR_LOAD_ANIM_MOVE_TOP, 300, 0, false);
         }
         
@@ -313,7 +310,7 @@ static void swipe_up_event_cb(lv_event_t *e)
 static lv_obj_t* create_night_overlay(lv_obj_t *parent) {
     lv_obj_t *overlay = lv_obj_create(parent);
     lv_obj_remove_style_all(overlay);
-    lv_obj_set_size(overlay, 480, 480);
+    lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));   // the whole panel
     lv_obj_set_align(overlay, LV_ALIGN_CENTER);
     lv_obj_set_style_bg_color(overlay, lv_color_make(0, 0, 0), 0);
     lv_obj_set_style_bg_opa(overlay, LV_OPA_TRANSP, 0);
@@ -342,23 +339,6 @@ static void apply_overlay_style(lv_obj_t *overlay, uint8_t level) {
             break;
         default: // Normal: hidden
             break;
-    }
-}
-
-// What a pixel of colour `base` looks like under the current brightness
-// overlay. Used for the panel areas outside the 480x480 UI, which the
-// overlays don't cover, so they dim and tint the same as the screen.
-lv_color_t brightness_overlay_blend(lv_color_t base) {
-    if (is_board_v4()) {
-        if (brightness_level >= 110) return base;                      // PWM only, no overlay
-        uint8_t opa = (uint8_t)(230 - ((brightness_level - 10) * 200 / 99));
-        return lv_color_mix(lv_color_make(40, 0, 0), base, opa);
-    }
-    switch (brightness_level) {
-        case 1:  return lv_color_mix(lv_color_make(0, 0, 0),  base, LV_OPA_40);
-        case 2:  return lv_color_mix(lv_color_make(40, 0, 0), base, LV_OPA_60);
-        case 3:  return lv_color_mix(lv_color_make(30, 0, 0), base, LV_OPA_80);
-        default: return base;
     }
 }
 
@@ -572,8 +552,9 @@ extern "C" void ui_Settings_screen_init(void)
     
     // Settings panel - circular for round display
     ui_SettingsPanel = lv_obj_create(ui_Settings);
-    lv_obj_set_width(ui_SettingsPanel, 480);
-    lv_obj_set_height(ui_SettingsPanel, 480);
+    // Full panel width; the controls are centred on it as in the 480 layout
+    lv_obj_set_width(ui_SettingsPanel, LV_PCT(100));
+    lv_obj_set_height(ui_SettingsPanel, LV_PCT(100));
     lv_obj_set_align(ui_SettingsPanel, LV_ALIGN_CENTER);
     lv_obj_clear_flag(ui_SettingsPanel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_bg_color(ui_SettingsPanel, lv_color_hex(0x1A1A1A), 0);

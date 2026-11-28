@@ -208,6 +208,25 @@ N2kField n2k_field_from_path(const String& path);
 // for legacy SignalK path strings.
 N2kField n2k_field_from_stored(const String& stored);
 
+// Like n2k_field_from_stored, but also knows the NMEA 0183 fields (IDs from
+// N0183_FIELD_FIRST, see nmea0183_fields.h). 0 = none, or a custom path.
+uint16_t data_field_id_from_stored(const String& stored);
+
+// What kind of angle a field's value is, for showing it with "°"
+enum DataAngleKind {
+    DATA_ANGLE_NONE = 0,
+    DATA_ANGLE_PLAIN,       // e.g. pitch, rudder, variation: "2.5°"
+    DATA_ANGLE_BEARING,     // heading, course, bearing, direction: "045°", 3 digits at least
+    DATA_ANGLE_RATE,        // rate of turn: "12°/min"
+};
+// For a stored field (N2K / NMEA 0183 ID, or custom path). unit: the field's
+// SI unit, used for custom paths ("rad" = an angle).
+int data_field_angle_kind(const String& stored, const String& unit);
+
+// Hand a decoded value to every gauge slot and display showing this field:
+// an N2kField or an NMEA 0183 field ID. Any core.
+void data_route_value(uint16_t id, float value);
+
 // 1 if the last heading (PGN 127250) was true, 0 if magnetic.
 extern volatile int g_n2k_heading_true;
 

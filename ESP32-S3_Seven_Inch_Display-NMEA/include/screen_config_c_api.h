@@ -4,6 +4,7 @@
 
 #include "calibration_types.h" // For GaugeCalibrationPoint
 #include <stdint.h>
+#include <stddef.h>   // offsetof
 
 // Avoid including C++-heavy headers here (UI C files include this header).
 // If `NUM_SCREENS` is not defined by the build, default to 5.
@@ -28,8 +29,46 @@ typedef enum {
         DISPLAY_TYPE_AIS = 8,         // AIS radar display
         DISPLAY_TYPE_ATTITUDE = 9,    // Attitude (pitch/roll) indicator
         DISPLAY_TYPE_ANCHOR = 10,     // Anchor alarm with map view
-        DISPLAY_TYPE_WIND = 11        // Wind: apparent/true wind and drift
+        DISPLAY_TYPE_WIND = 11,       // Wind: apparent/true wind and drift
+        DISPLAY_TYPE_HEX = 12,        // Six values (3 x 2), full panel width
+        DISPLAY_TYPE_OCTO = 13,       // Eight values (4 x 2), full panel width
+        DISPLAY_TYPE_NONE = 14,       // Screen switched off: skipped when swiping
+        DISPLAY_TYPE_NAV = 15         // Navigation: attitude indicator, side tapes, heading tape
 } DisplayType;
+#define DISPLAY_TYPE_COUNT 16
+
+// Data fields on the Navigation screen (index into nav_path / nav_color, and
+// the custom label slot)
+enum {
+	NAV_LEFT_TAPE = 0,       // left tape (default SOG)
+	NAV_RIGHT_TAPE,          // right tape (default depth)
+	NAV_HEADING,             // heading tape across the bottom (default heading)
+	NAV_LEFT_TOP,            // small readouts above and below the tapes
+	NAV_LEFT_BOTTOM,
+	NAV_RIGHT_TOP,
+	NAV_RIGHT_BOTTOM,
+	NAV_BASE_FIELDS,         // fields above are in nav_path / nav_color
+	NAV_ADI_TL = NAV_BASE_FIELDS,   // overlays in the attitude indicator's corners
+	NAV_ADI_TR,                     // (nav_corner_path / nav_corner_color)
+	NAV_ADI_BL,
+	NAV_ADI_BR,
+	NAV_FIELD_COUNT
+};
+
+// Value slots on the Quad / Hex / Octo screens. Slots 0-3 are the quad_tl/tr/
+// bl/br fields (so a Quad screen keeps its settings when changed to Hex or
+// Octo); slots 4-7 are the multi_* fields at the end of ScreenConfig.
+#define MULTI_MAX_SLOTS 8
+#define MULTI_EXTRA_SLOTS 4
+
+// Value slots with their own decimals setting (value_decimals), the most any
+// screen type has; and the most decimals that can be chosen.
+#define VALUE_SLOTS 12            // value_decimals (0-7) + value_decimals_ext (8-11)
+#define VALUE_SLOTS_BASE 8
+#define VALUE_DECIMALS_MAX 4
+
+// Data source slots (src_path), the most any screen type uses (Wind: 12)
+#define SRC_SLOTS 12
 
 // Number display background type (uses bg_image field)
 // bg_image = "" or "Default" -> transparent/default background
@@ -111,8 +150,130 @@ typedef struct {
 	char pos_latlon_color[8];         // #RRGGBB for lat/lon value text
 	char pos_time_color[8];           // #RRGGBB for time label text
 	char pos_divider_color[8];        // #RRGGBB for divider lines
-	// Add more fields as needed
+	// ── Added for the Hex / Octo screens ─────────────────────────────────
+	// New fields go at the END: configs saved by older firmware are shorter,
+	// and the loader copies what's there and leaves these at their defaults
+	// (see SCREEN_CONFIG_V1_SIZE).
+	char multi_path[MULTI_EXTRA_SLOTS][128];      // value slots 5-8 (index 4-7)
+	uint8_t multi_font_size[MULTI_EXTRA_SLOTS];   // NumberFontSize
+	char multi_font_color[MULTI_EXTRA_SLOTS][8];  // #RRGGBB
+	float multi_low[MULTI_EXTRA_SLOTS];           // low alarm threshold
+	float multi_high[MULTI_EXTRA_SLOTS];          // high alarm threshold
+	uint8_t multi_low_buz[MULTI_EXTRA_SLOTS];     // 1 = low alarm sounds the buzzer
+	uint8_t multi_high_buz[MULTI_EXTRA_SLOTS];    // 1 = high alarm sounds the buzzer
+	// ── Added for the Navigation screen ──────────────────────────────────
+	char nav_path[NAV_BASE_FIELDS][128];          // N2K field id or Signal K path; "" / "0" = none
+	char nav_color[NAV_BASE_FIELDS][8];           // #RRGGBB for the field's value
+	float nav_range[2];                           // visible span of the left / right tape; 0 = automatic
+	char nav_att_path[2][128];                    // Navigation pitch [0] and roll [1] sources ("" / "0" = none)
+	// Decimal places per value slot: 0 = automatic (the field's usual), else
+	// decimals + 1. Slots: Single 0; Dual 0 top, 1 bottom; Quad / Hex / Octo
+	// 0-7 (see multi_slot_*); Navigation NAV_* fields.
+	uint8_t value_decimals[VALUE_SLOTS_BASE];
+	// Data sources of the Wind, AIS, Position, Anchor and Attitude screens
+	// (slots per type: see screen_sources.h). "" = the default, "0" = none.
+	char src_path[SRC_SLOTS][128];
+	// ── Added for the Navigation corner fields ───────────────────────────
+	char nav_corner_path[4][128];                 // NAV_ADI_TL .. NAV_ADI_BR; "" / "0" = none
+	char nav_corner_color[4][8];
+	uint8_t value_decimals_ext[VALUE_SLOTS - VALUE_SLOTS_BASE];   // value slots 8-11
+	uint8_t nav_corner_size[4];                   // corner fields: 0 Large, 1 Medium, 2 Small
+	// Add more fields as needed — at the end, and see SCREEN_CONFIG_V1_SIZE
 } __attribute__((packed)) ScreenConfig;
+
+// Sizes of a ScreenConfig as saved by older firmware: before the Hex/Octo
+// fields (V1), before the Navigation fields (V2), and before the Navigation
+// pitch / roll sources (V3). The loader accepts these.
+#define SCREEN_CONFIG_V1_SIZE (offsetof(ScreenConfig, multi_path))
+#define SCREEN_CONFIG_V2_SIZE (offsetof(ScreenConfig, nav_path))
+#define SCREEN_CONFIG_V3_SIZE (offsetof(ScreenConfig, nav_att_path))
+#define SCREEN_CONFIG_V4_SIZE (offsetof(ScreenConfig, nav_corner_path))
+#define SCREEN_CONFIG_V5_SIZE (offsetof(ScreenConfig, nav_corner_size))
+static inline int screen_config_known_size(size_t n) {
+	return n == sizeof(ScreenConfig) || n == SCREEN_CONFIG_V1_SIZE ||
+	       n == SCREEN_CONFIG_V2_SIZE || n == SCREEN_CONFIG_V3_SIZE ||
+	       n == SCREEN_CONFIG_V4_SIZE || n == SCREEN_CONFIG_V5_SIZE;
+}
+
+// Navigation field k (NAV_*): its path and value colour, wherever they're kept
+static inline char* nav_field_path(ScreenConfig* c, int k) {
+	if (k >= 0 && k < NAV_BASE_FIELDS) return c->nav_path[k];
+	if (k >= NAV_ADI_TL && k < NAV_FIELD_COUNT) return c->nav_corner_path[k - NAV_ADI_TL];
+	return NULL;
+}
+static inline char* nav_field_color(ScreenConfig* c, int k) {
+	if (k >= 0 && k < NAV_BASE_FIELDS) return c->nav_color[k];
+	if (k >= NAV_ADI_TL && k < NAV_FIELD_COUNT) return c->nav_corner_color[k - NAV_ADI_TL];
+	return NULL;
+}
+
+// ── Quad / Hex / Octo value slots ───────────────────────────────────────────
+// Slot k (0-7): left to right, top row first. Slots 0-3 are the Quad fields
+// (TL, TR, BL, BR), 4-7 the multi_* fields. NULL for a slot out of range.
+static inline char* multi_slot_path(ScreenConfig* c, int k) {
+	switch (k) {
+		case 0: return c->quad_tl_path;  case 1: return c->quad_tr_path;
+		case 2: return c->quad_bl_path;  case 3: return c->quad_br_path;
+	}
+	return (k >= 4 && k < MULTI_MAX_SLOTS) ? c->multi_path[k - 4] : NULL;
+}
+static inline uint8_t* multi_slot_font_size(ScreenConfig* c, int k) {
+	switch (k) {
+		case 0: return &c->quad_tl_font_size;  case 1: return &c->quad_tr_font_size;
+		case 2: return &c->quad_bl_font_size;  case 3: return &c->quad_br_font_size;
+	}
+	return (k >= 4 && k < MULTI_MAX_SLOTS) ? &c->multi_font_size[k - 4] : NULL;
+}
+static inline char* multi_slot_font_color(ScreenConfig* c, int k) {
+	switch (k) {
+		case 0: return c->quad_tl_font_color;  case 1: return c->quad_tr_font_color;
+		case 2: return c->quad_bl_font_color;  case 3: return c->quad_br_font_color;
+	}
+	return (k >= 4 && k < MULTI_MAX_SLOTS) ? c->multi_font_color[k - 4] : NULL;
+}
+// Alarms. Slots 0-3 keep the gauge zones the Quad screen has always used:
+// TL low/high = min[0][1]/max[0][2], TR = [0][3]/[0][4], BL = [1][1]/[1][2],
+// BR = [1][3]/[1][4]. Get/set rather than pointers: the struct is packed, and
+// an unaligned float/int pointer faults on the ESP32-S3.
+#define MULTI_G(k)  ((k) / 2)
+#define MULTI_ZL(k) (1 + ((k) % 2) * 2)
+#define MULTI_ZH(k) (MULTI_ZL(k) + 1)
+static inline float multi_slot_low(const ScreenConfig* c, int k) {
+	return k < 4 ? c->min[MULTI_G(k)][MULTI_ZL(k)] : c->multi_low[k - 4];
+}
+static inline float multi_slot_high(const ScreenConfig* c, int k) {
+	return k < 4 ? c->max[MULTI_G(k)][MULTI_ZH(k)] : c->multi_high[k - 4];
+}
+static inline int multi_slot_low_buz(const ScreenConfig* c, int k) {
+	return k < 4 ? c->buzzer[MULTI_G(k)][MULTI_ZL(k)] != 0 : c->multi_low_buz[k - 4] != 0;
+}
+static inline int multi_slot_high_buz(const ScreenConfig* c, int k) {
+	return k < 4 ? c->buzzer[MULTI_G(k)][MULTI_ZH(k)] != 0 : c->multi_high_buz[k - 4] != 0;
+}
+static inline void multi_slot_set_alarms(ScreenConfig* c, int k, float low, int low_buz,
+                                         float high, int high_buz) {
+	if (k < 0 || k >= MULTI_MAX_SLOTS) return;
+	if (k < 4) {
+		c->min[MULTI_G(k)][MULTI_ZL(k)] = low;   c->buzzer[MULTI_G(k)][MULTI_ZL(k)] = low_buz ? 1 : 0;
+		c->max[MULTI_G(k)][MULTI_ZH(k)] = high;  c->buzzer[MULTI_G(k)][MULTI_ZH(k)] = high_buz ? 1 : 0;
+	} else {
+		c->multi_low[k - 4] = low;    c->multi_low_buz[k - 4] = low_buz ? 1 : 0;
+		c->multi_high[k - 4] = high;  c->multi_high_buz[k - 4] = high_buz ? 1 : 0;
+	}
+}
+
+// Decimal places chosen for value slot k, or -1 for automatic
+static inline int screen_value_decimals(const ScreenConfig* c, int k) {
+	if (!c || k < 0 || k >= VALUE_SLOTS) return -1;
+	int v = k < VALUE_SLOTS_BASE ? c->value_decimals[k] : c->value_decimals_ext[k - VALUE_SLOTS_BASE];
+	return (v >= 1 && v <= VALUE_DECIMALS_MAX + 1) ? v - 1 : -1;
+}
+// Store the setting for slot k: 0 = automatic, else decimals + 1
+static inline void screen_set_value_decimals(ScreenConfig* c, int k, uint8_t v) {
+	if (!c || k < 0 || k >= VALUE_SLOTS) return;
+	if (k < VALUE_SLOTS_BASE) c->value_decimals[k] = v;
+	else c->value_decimals_ext[k - VALUE_SLOTS_BASE] = v;
+}
 
 // Expose the screen_configs array (NUM_SCREENS entries, in PSRAM) to C files
 extern ScreenConfig* screen_configs;

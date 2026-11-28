@@ -34,15 +34,10 @@ static lv_color_t hex_to_lv_color(const char* hex) {
 }
 
 // Get the screen object for a given screen number (0-4)
+// Laid out for the original 480x480 UI: drawn in the 480x480 area centred
+// on the 800 px screen (see ui_screen_body in ui.c).
 static lv_obj_t* get_screen_obj(int screen_num) {
-    switch(screen_num) {
-        case 0: return ui_Screen1;
-        case 1: return ui_Screen2;
-        case 2: return ui_Screen3;
-        case 3: return ui_Screen4;
-        case 4: return ui_Screen5;
-        default: return NULL;
-    }
+    return ui_screen_body(screen_num);
 }
 
 void number_display_create(int screen_num) {
@@ -189,13 +184,8 @@ void number_display_update(int screen_num, float value, const char* unit, const 
     if (!number_labels[screen_num]) return;
 
     char buf[32];
-    if (isnan(value)) {
-        strcpy(buf, "--");          // no data
-    } else if (format_if_percent(buf, sizeof(buf), value, unit)) {
-        // whole percent
-    } else {
-        format_display_value(buf, sizeof(buf), value, description);
-    }
+    format_value_text(buf, sizeof(buf), value, unit, description,
+                      screen_value_decimals(&screen_configs[screen_num], 0));
     number_display_apply(screen_num, buf, false, unit, description);
 }
 

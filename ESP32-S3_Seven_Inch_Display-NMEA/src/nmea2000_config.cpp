@@ -14,6 +14,7 @@
 #include "NMEA2000_esp32_twai.h"  // Our local TWAI driver for ESP32-S3
 #include "n2k_gateway.h"          // Optional: same data from a WiFi gateway
 #include "nmea_demo.h"            // Optional: synthetic Demonstration data
+#include "nmea0183_fields.h"      // NMEA 0183 field IDs, units and labels
 #include <N2kMessages.h>
 #include <N2kMessagesEnumToStr.h>
 #include <freertos/FreeRTOS.h>
@@ -396,6 +397,47 @@ N2kField n2k_field_from_stored(const String& stored) {
     return n2k_field_from_path(stored);
 }
 
+int data_field_angle_kind(const String& stored, const String& unit) {
+    uint16_t id = data_field_id_from_stored(stored);
+    if (id >= N0183_FIELD_FIRST) return n0183_angle_kind(id);
+    switch (id) {
+        case N2K_HEADING: case N2K_COG: case N2K_WPT_BEARING:
+        case N2K_WIND_DIRECTION_TRUE: case N2K_CURRENT_SET:
+            return DATA_ANGLE_BEARING;
+        case N2K_MAGNETIC_DEVIATION: case N2K_MAGNETIC_VARIATION_HDG: case N2K_MAGNETIC_VARIATION:
+        case N2K_LEEWAY: case N2K_WIND_ANGLE_APPARENT: case N2K_WIND_ANGLE_TRUE:
+        case N2K_PITCH: case N2K_ROLL: case N2K_YAW: case N2K_RUDDER_POSITION:
+            return DATA_ANGLE_PLAIN;
+        case N2K_RATE_OF_TURN:
+            return DATA_ANGLE_RATE;
+    }
+    if (id != 0) return DATA_ANGLE_NONE;
+    // Custom path: an angle if its unit is radians
+    if (unit != "rad") return DATA_ANGLE_NONE;
+    String p = stored;
+    p.toLowerCase();
+    if (p.indexOf("rateofturn") >= 0) return DATA_ANGLE_RATE;
+    if (p.indexOf("heading") >= 0 || p.indexOf("course") >= 0 || p.indexOf("bearing") >= 0 ||
+        p.indexOf("direction") >= 0 || p.indexOf("set") >= 0)
+        return DATA_ANGLE_BEARING;
+    return DATA_ANGLE_PLAIN;
+}
+
+uint16_t data_field_id_from_stored(const String& stored) {
+    if (stored.length() == 0) return 0;
+    bool allDigit = true;
+    for (unsigned i = 0; i < stored.length(); i++) {
+        if (!isDigit(stored[i])) { allDigit = false; break; }
+    }
+    if (allDigit) {
+        int v = stored.toInt();
+        if (v > 0 && v < (int)N2K_FIELD_COUNT) return (uint16_t)v;
+        if (n0183_is_field_id(v)) return (uint16_t)v;
+        return 0;
+    }
+    return (uint16_t)n2k_field_from_path(stored);
+}
+
 // ── Route a decoded value to every gauge/number slot that wants this field ──
 volatile int g_n2k_heading_true = 0;
 
@@ -408,29 +450,33 @@ static volatile uint16_t slot_field[TOTAL_PARAMS];
 
 void n2k_refresh_slot_fields() {
     for (int i = 0; i < TOTAL_PARAMS; i++) {
-        slot_field[i] = (uint16_t)n2k_field_from_stored(get_signalk_path_by_index(i));
+        slot_field[i] = data_field_id_from_stored(get_signalk_path_by_index(i));
     }
 }
 
 // Unit and label are fixed per field, so they're stored once, not on every
 // value (that was three String allocations per value, in internal RAM).
 static bool field_meta_set[N2K_FIELD_COUNT];
+static bool field_meta_set_0183[N0183_FIELD_LAST - N0183_FIELD_FIRST + 1];
 
-static void route_value(N2kField field, float value) {
+void data_route_value(uint16_t id, float value) {
+    if (id == 0) return;
     // Gauge parameter slots showing this field
     for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (slot_field[i] == (uint16_t)field) {
+        if (slot_field[i] == id) {
             set_sensor_value(i, value);
         }
     }
-    // Store in the extended map keyed by the numeric enum string so
-    // screen_configs lookups (which store the enum as a string) find it.
+    // Store in the extended map keyed by the numeric ID string so
+    // screen_configs lookups (which store the ID as a string) find it.
     // (Not set_sensor_value_by_path: that scans gauge path Strings, see above.)
-    String key = String((int)field);
+    String key = String((int)id);
     set_extended_sensor_value(key, value);
     // SI unit + description so convert_unit works on displays
-    if (field < N2K_FIELD_COUNT && !field_meta_set[field]) {
-        field_meta_set[field] = true;
+    if (id < N2K_FIELD_COUNT) {
+        if (field_meta_set[id]) return;
+        field_meta_set[id] = true;
+        N2kField field = (N2kField)id;
         const char* unit = n2k_field_unit(field);
         if (unit[0]) {
             set_sensor_unit_by_path(key, String(unit));
@@ -439,7 +485,18 @@ static void route_value(N2kField field, float value) {
         int bracket = lbl.lastIndexOf(" [");
         if (bracket > 0) lbl = lbl.substring(0, bracket);
         set_sensor_description_by_path(key, lbl);
+    } else if (id >= N0183_FIELD_FIRST && id <= N0183_FIELD_LAST) {
+        if (field_meta_set_0183[id - N0183_FIELD_FIRST]) return;
+        const N0183FieldInfo* fi = n0183_field_info(id);
+        if (!fi) return;
+        field_meta_set_0183[id - N0183_FIELD_FIRST] = true;
+        if (fi->unit[0]) set_sensor_unit_by_path(key, String(fi->unit));
+        set_sensor_description_by_path(key, String(fi->label));
     }
+}
+
+static void route_value(N2kField field, float value) {
+    data_route_value((uint16_t)field, value);
 }
 
 // ── PGN Handlers ─────────────────────────────────────────────────────

@@ -38,6 +38,8 @@ void poll_wifi_scan();
 // Slot 1 = secondary (Dual-bottom / Quad-TR)
 // Slot 2 = tertiary  (Quad-BL)
 // Slot 3 = quaternary(Quad-BR)
+// Slots 0-7 = value slots 1-8 on the Quad / Hex / Octo screens
+#define LABEL_SLOTS 12   // Navigation has 11 fields (NAV_*)
 const char* get_custom_label(int screen_idx, int slot);
 
 // Set this flag from any context to request apply_all_screen_visuals() be called

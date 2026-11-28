@@ -42,6 +42,11 @@ typedef struct {
 
 static GraphDataBuffer* graph_buffers[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};
 
+// A series is shown if its path is set ("" or "0" = None)
+static bool series_on(const char* path) {
+    return path && path[0] != '\0' && strcmp(path, "0") != 0;
+}
+
 void graph_data_ensure_buffer(int screen_num) {
     if (screen_num < 0 || screen_num >= NUM_SCREENS) return;
     uint8_t tr = screen_configs[screen_num].graph_time_range;
@@ -65,7 +70,7 @@ void graph_data_ensure_buffer(int screen_num) {
         return;
     }
     buf->point_capacity = capacity;
-    buf->has_series2 = (strlen(screen_configs[screen_num].graph_path_2) > 0);
+    buf->has_series2 = series_on(screen_configs[screen_num].graph_path_2);
     graph_buffers[screen_num] = buf;
     Serial.printf("[GRAPH] PSRAM buffer allocated for screen %d (%u pts)\n", screen_num, capacity);
 }
@@ -159,10 +164,18 @@ void graph_display_create(int screen_num) {
         font_color = lv_color_make(0, 255, 0); // fallback: green
     }
     
+    // Series set to None: no line, no labels, and the chart takes their space
+    // (series 1's labels are above the chart, series 2's below)
+    const bool s1_on = series_on(cfg.number_path);
+    const bool has_series_2 = series_on(cfg.graph_path_2);
+    const int chart_top = s1_on ? 56 : 10;
+    const int chart_bottom = has_series_2 ? UI_SCR_H - 46 : UI_SCR_H - 10;
+
     // Create description label (top left corner)
+    if (s1_on) {
     description_labels[screen_num] = lv_label_create(screen);
     lv_label_set_text(description_labels[screen_num], "");
-    lv_obj_set_size(description_labels[screen_num], 460, 36);
+    lv_obj_set_size(description_labels[screen_num], UI_SCR_W - 20, 36);
     lv_label_set_long_mode(description_labels[screen_num], LV_LABEL_LONG_CLIP);
     lv_obj_set_style_text_font(description_labels[screen_num], &inter_24, 0);
     lv_obj_set_style_text_color(description_labels[screen_num], font_color, 0);
@@ -179,11 +192,15 @@ void graph_display_create(int screen_num) {
     lv_obj_set_style_text_color(unit_labels[screen_num], font_color, 0);
     lv_obj_align(unit_labels[screen_num], LV_ALIGN_TOP_RIGHT, -10, 10);
     lv_obj_add_flag(unit_labels[screen_num], LV_OBJ_FLAG_IGNORE_LAYOUT);
-    
-    // Create LVGL chart (centered, takes up most of the screen)
+    } // s1_on
+
+    // Create LVGL chart: full width less the 20 px margins, between the labels
     graph_charts[screen_num] = lv_chart_create(screen);
-    lv_obj_set_size(graph_charts[screen_num], 440, 360);  // Slightly smaller to make room for labels
-    lv_obj_align(graph_charts[screen_num], LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_size(graph_charts[screen_num], UI_SCR_W - 40, chart_bottom - chart_top);
+    lv_obj_set_pos(graph_charts[screen_num], 20, chart_top);
+    // Charts take touches by default; this one covers most of the screen, so
+    // let swipes through to the screen's swipe overlay.
+    lv_obj_clear_flag(graph_charts[screen_num], LV_OBJ_FLAG_CLICKABLE);
     
     // Configure chart type based on configuration
     lv_chart_type_t chart_type = LV_CHART_TYPE_LINE;  // Default
@@ -220,11 +237,12 @@ void graph_display_create(int screen_num) {
     
     lv_chart_set_div_line_count(graph_charts[screen_num], 5, 10);  // 5 horizontal, 10 vertical grid lines
     
-    // Add first data series (line color matches font color)
+    // Add first data series (line color matches font color); hidden if None,
+    // but kept so the rest of this file can rely on it
     graph_series[screen_num] = lv_chart_add_series(graph_charts[screen_num], font_color, LV_CHART_AXIS_PRIMARY_Y);
-    
+    if (!s1_on) lv_chart_hide_series(graph_charts[screen_num], graph_series[screen_num], true);
+
     // Add second series if path is configured
-    bool has_series_2 = (strlen(cfg.graph_path_2) > 0);
     if (has_series_2) {
         lv_color_t series_2_color = hex_to_lv_color(cfg.graph_color_2);
         graph_series_2[screen_num] = lv_chart_add_series(graph_charts[screen_num], series_2_color, LV_CHART_AXIS_PRIMARY_Y);
@@ -256,15 +274,15 @@ void graph_display_create(int screen_num) {
             }
         }
         
-        // Replay actual data points
-        int32_t actual_min = buf->series1[start % buf->point_capacity];
-        int32_t actual_max = actual_min;
+        // Replay actual data points (the range from the series shown)
+        int32_t actual_min = INT32_MAX;
+        int32_t actual_max = INT32_MIN;
         for (int i = 0; i < num_points; i++) {
             int idx = (start + i) % buf->point_capacity;
             int32_t v1 = buf->series1[idx];
             lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], v1);
-            if (v1 < actual_min) actual_min = v1;
-            if (v1 > actual_max) actual_max = v1;
+            if (s1_on && v1 < actual_min) actual_min = v1;
+            if (s1_on && v1 > actual_max) actual_max = v1;
             if (has_series_2 && graph_series_2[screen_num]) {
                 int32_t v2 = buf->series2[idx];
                 lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], v2);
@@ -273,6 +291,7 @@ void graph_display_create(int screen_num) {
             }
         }
         
+        if (actual_min > actual_max) { actual_min = 0; actual_max = 0; }   // nothing shown
         // Set Y-axis range from restored data
         float range = (float)(actual_max - actual_min);
         float margin = range * 0.1f;
@@ -297,13 +316,13 @@ void graph_display_create(int screen_num) {
     lv_label_set_text(y_min_labels[screen_num], "0");
     lv_obj_set_style_text_font(y_min_labels[screen_num], &inter_16, 0);
     lv_obj_set_style_text_color(y_min_labels[screen_num], font_color, 0);
-    lv_obj_align(y_min_labels[screen_num], LV_ALIGN_LEFT_MID, 5, 160);  // Bottom left of chart
+    lv_obj_set_pos(y_min_labels[screen_num], 5, chart_bottom - 30);    // bottom left of chart
     
     y_max_labels[screen_num] = lv_label_create(screen);
     lv_label_set_text(y_max_labels[screen_num], "100");
     lv_obj_set_style_text_font(y_max_labels[screen_num], &inter_16, 0);
     lv_obj_set_style_text_color(y_max_labels[screen_num], font_color, 0);
-    lv_obj_align(y_max_labels[screen_num], LV_ALIGN_LEFT_MID, 5, -160);  // Top left of chart
+    lv_obj_set_pos(y_max_labels[screen_num], 5, chart_top + 10);       // top left of chart
     
     // Create second series labels at bottom if configured
     if (has_series_2) {
@@ -353,7 +372,7 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
     if (last_time == 0 || (now - last_time) >= interval) {
         if (pbuf) pbuf->last_sample_time = now;
         
-        int32_t scaled_value = (int32_t)value;
+        int32_t scaled_value = isnan(value) ? 0 : (int32_t)value;
         int32_t scaled_value2 = has_series_2 ? (int32_t)value2 : 0;
         
         // Always store to PSRAM ring buffer
@@ -394,11 +413,11 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
             uint16_t point_count = lv_chart_get_point_count(graph_charts[screen_num]);
             lv_coord_t* y_array = lv_chart_get_y_array(graph_charts[screen_num], graph_series[screen_num]);
             
-            lv_coord_t actual_min = y_array[0];
-            lv_coord_t actual_max = y_array[0];
-            
-            // Find min/max from first series
-            for (uint16_t i = 1; i < point_count; i++) {
+            // Range from the series shown (series 1 is hidden when set to None)
+            const bool s1_on = series_on(screen_configs[screen_num].number_path);
+            lv_coord_t actual_min = LV_COORD_MAX;
+            lv_coord_t actual_max = LV_COORD_MIN;
+            for (uint16_t i = 0; s1_on && i < point_count; i++) {
                 if (y_array[i] < actual_min) actual_min = y_array[i];
                 if (y_array[i] > actual_max) actual_max = y_array[i];
             }
@@ -412,6 +431,7 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
                 }
             }
             
+            if (actual_min > actual_max) { actual_min = 0; actual_max = 0; }   // nothing shown
             // Add 10% margin to range for better visualization.
             // Ensure minimum 1-unit margin so the chart is never set to [N, N]
             float range_f = (float)(actual_max - actual_min);

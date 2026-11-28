@@ -4,6 +4,7 @@
 #include "gauge_number_display.h"
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
+#include "nmea0183_fields.h"
 #include "ui.h"
 #include <Arduino.h>
 #include <stdio.h>
@@ -16,15 +17,10 @@ static lv_obj_t* gauge_num_center_description_labels[NUM_SCREENS] = {nullptr};
 static lv_obj_t* gauge_num_containers[NUM_SCREENS] = {nullptr};
 
 // Get the screen object for a given screen number (0-4)
+// Laid out for the original 480x480 UI: drawn in the 480x480 area centred
+// on the 800 px screen (see ui_screen_body in ui.c).
 static lv_obj_t* get_screen_obj(int screen_num) {
-    switch(screen_num) {
-        case 0: return ui_Screen1;
-        case 1: return ui_Screen2;
-        case 2: return ui_Screen3;
-        case 3: return ui_Screen4;
-        case 4: return ui_Screen5;
-        default: return nullptr;
-    }
+    return ui_screen_body(screen_num);
 }
 
 // Previous values for change detection
@@ -176,6 +172,7 @@ static String description_to_acronym(const char* description) {
         if (strcmp(description, e->label) == 0)
             return String(e->abbrev);
     }
+    if (const char* a = n0183_abbrev_for_label(description)) return String(a);   // NMEA 0183 fields
 
     // Fallback: first letter of each word, uppercased
     String result = "";

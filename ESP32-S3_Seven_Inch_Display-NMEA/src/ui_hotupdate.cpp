@@ -3,7 +3,8 @@
 #include "screen_config_c_api.h"
 #include "number_display.h"
 #include "dual_number_display.h"
-#include "quad_number_display.h"
+#include "multi_value_display.h"
+#include "nav_display.h"
 #include "gauge_number_display.h"
 #include "ui_Settings.h"
 #include "graph_display.h"
@@ -64,7 +65,7 @@ static lv_obj_t *get_background_img_obj_for_screen(int s) {
 // Can be either a string (SD path) or a pointer to an embedded lv_img_dsc_t.
 static const void *get_fallback_bg_for_screen(int s) {
     // Prefer a single embedded default image for all screens.
-    return &ui_img_default_png;
+    return ui_img_default_round();   // squashed to look round on the panel
 }
 
 static lv_obj_t *get_top_icon_obj_for_screen(int s) {
@@ -190,6 +191,27 @@ bool apply_icons_for_screen(int s) {
     return any;
 }
 
+// Message on a screen whose Display Type is None. Such screens are skipped
+// when swiping, so it's only seen when every screen is None.
+static lv_obj_t* none_msg[5] = {NULL};
+static void set_none_message(int s, bool show) {
+    if (s < 0 || s >= 5) return;
+    if (!show) {
+        if (none_msg[s]) { lv_obj_del(none_msg[s]); none_msg[s] = NULL; }
+        // The background image is hidden while the screen is None
+        lv_obj_t* bg = get_background_img_obj_for_screen(s);
+        if (bg) lv_obj_clear_flag(bg, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    if (none_msg[s] || !ui_screen_body(s)) return;
+    none_msg[s] = lv_label_create(ui_screen_body(s));
+    lv_label_set_text(none_msg[s], "All screens are set to None.\nChoose a Display Type\non the web settings page.");
+    lv_obj_set_style_text_font(none_msg[s], &inter_24, 0);
+    lv_obj_set_style_text_color(none_msg[s], lv_color_make(150, 150, 150), 0);
+    lv_obj_set_style_text_align(none_msg[s], LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(none_msg[s]);
+}
+
 // Apply visuals for a single screen index s (0-based).
 // Called both from apply_all_screen_visuals() and directly for targeted single-screen saves.
 bool apply_screen_visuals_for_one(int s) {
@@ -206,7 +228,39 @@ bool apply_screen_visuals_for_one(int s) {
         if (t != DISPLAY_TYPE_POSITION) { position_display_destroy(s); mark_position_display_destroyed(s + 1); }
         if (t != DISPLAY_TYPE_AIS)      ais_display_destroy(s);
         if (t != DISPLAY_TYPE_ANCHOR)   anchor_display_destroy(s);
-    if (t != DISPLAY_TYPE_ATTITUDE) attitude_display_destroy(s);
+        if (t != DISPLAY_TYPE_ATTITUDE) attitude_display_destroy(s);
+        if (t != DISPLAY_TYPE_NAV)      nav_display_destroy(s);
+        set_none_message(s, t == DISPLAY_TYPE_NONE);
+    }
+    if (screen_configs[s].display_type == DISPLAY_TYPE_NONE) {
+        // Screen switched off: it's skipped when swiping, so this only shows
+        // when every screen is None (see set_none_message).
+        Serial.printf("[APPLY_ONE] s=%d → NONE\n", s);
+        number_display_destroy(s);
+        dual_number_display_destroy(s);
+        multi_value_display_destroy(s);
+        gauge_number_display_destroy(s);
+        graph_display_destroy(s);
+        lv_obj_t* hide[] = { get_upper_needle_obj_for_screen(s), get_lower_needle_obj_for_screen(s),
+                             get_top_icon_obj_for_screen(s), get_bottom_icon_obj_for_screen(s),
+                             get_background_img_obj_for_screen(s) };
+        for (lv_obj_t* o : hide) if (o) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        return true;
+    }
+    if (screen_configs[s].display_type == DISPLAY_TYPE_NAV) {
+        // Navigation covers the whole screen (other special types were
+        // removed above); rebuilt so colour changes take effect.
+        Serial.printf("[APPLY_ONE] s=%d → NAV\n", s);
+        number_display_destroy(s);
+        dual_number_display_destroy(s);
+        multi_value_display_destroy(s);
+        gauge_number_display_destroy(s);
+        graph_display_destroy(s);
+        lv_obj_t* hide[] = { get_upper_needle_obj_for_screen(s), get_lower_needle_obj_for_screen(s),
+                             get_top_icon_obj_for_screen(s), get_bottom_icon_obj_for_screen(s) };
+        for (lv_obj_t* o : hide) if (o) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        nav_display_create(s);     // hides the background image
+        return true;
     }
     {
         bool a = apply_background_for_screen(s);
@@ -219,7 +273,7 @@ bool apply_screen_visuals_for_one(int s) {
         if (screen_configs[s].display_type == DISPLAY_TYPE_NUMBER) {
             Serial.printf("[APPLY_ONE] s=%d → NUMBER\n", s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
@@ -238,7 +292,7 @@ bool apply_screen_visuals_for_one(int s) {
         } else if (screen_configs[s].display_type == DISPLAY_TYPE_DUAL) {
             Serial.printf("[APPLY_ONE] s=%d → DUAL\n", s);
             number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
@@ -257,8 +311,8 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d DUAL created, invalidating screen\n", s);
             lv_obj_invalidate(get_screen_obj(s));
             any = true;
-        } else if (screen_configs[s].display_type == DISPLAY_TYPE_QUAD) {
-            Serial.printf("[APPLY_ONE] s=%d → QUAD\n", s);
+        } else if (multi_value_count(screen_configs[s].display_type) > 0) {
+            Serial.printf("[APPLY_ONE] s=%d → %d VALUES\n", s, multi_value_count(screen_configs[s].display_type));
             number_display_destroy(s);
             dual_number_display_destroy(s);
             gauge_number_display_destroy(s);
@@ -272,20 +326,15 @@ bool apply_screen_visuals_for_one(int s) {
             lv_obj_t *bot_icon = get_bottom_icon_obj_for_screen(s);
             if (top_icon) lv_obj_add_flag(top_icon, LV_OBJ_FLAG_HIDDEN);
             if (bot_icon) lv_obj_add_flag(bot_icon, LV_OBJ_FLAG_HIDDEN);
-            quad_number_display_create(s,
-                screen_configs[s].quad_tl_font_size, screen_configs[s].quad_tl_font_color,
-                screen_configs[s].quad_tr_font_size, screen_configs[s].quad_tr_font_color,
-                screen_configs[s].quad_bl_font_size, screen_configs[s].quad_bl_font_color,
-                screen_configs[s].quad_br_font_size, screen_configs[s].quad_br_font_color,
-                (strcmp(screen_configs[s].background_path, "Custom Color") == 0) ? screen_configs[s].number_bg_color : "");
-            Serial.printf("[APPLY_ONE] s=%d QUAD created, invalidating screen\n", s);
+            multi_value_display_create(s, multi_value_count(screen_configs[s].display_type));
+            Serial.printf("[APPLY_ONE] s=%d values created, invalidating screen\n", s);
             lv_obj_invalidate(get_screen_obj(s));
             any = true;
         } else if (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
             ESP_LOGI(TAG_UIHOT, "[GAUGE_NUM] Handling screen=%d as GAUGE_NUMBER", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
             lv_obj_t *lower_needle = get_lower_needle_obj_for_screen(s);
@@ -324,7 +373,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → GRAPH\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
@@ -344,7 +393,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → COMPASS\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
@@ -357,7 +406,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → POSITION\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
@@ -371,7 +420,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → WIND\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             compass_display_destroy(s);
@@ -387,7 +436,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → AIS\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             compass_display_destroy(s);
@@ -401,7 +450,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d \u2192 ATTITUDE\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             compass_display_destroy(s);
@@ -421,7 +470,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → ANCHOR\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             compass_display_destroy(s);
@@ -445,7 +494,7 @@ bool apply_screen_visuals_for_one(int s) {
             Serial.printf("[APPLY_ONE] s=%d → GAUGE\n", s);
             number_display_destroy(s);
             dual_number_display_destroy(s);
-            quad_number_display_destroy(s);
+            multi_value_display_destroy(s);
             gauge_number_display_destroy(s);
             graph_display_destroy(s);
             compass_display_destroy(s);

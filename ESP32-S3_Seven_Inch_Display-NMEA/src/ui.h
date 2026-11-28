@@ -33,6 +33,7 @@ extern "C" {
 // Custom Inter font declarations
 extern lv_font_t inter_16;
 extern lv_font_t inter_24;
+extern lv_font_t inter_32;   // Navigation corner fields, Medium size
 extern lv_font_t inter_48;
 extern lv_font_t inter_72;
 extern lv_font_t inter_96;
@@ -78,8 +79,47 @@ void ui_destroy(void);
 int ui_get_current_screen(void);
 void ui_next_screen(void);
 void ui_prev_screen(void);
-// Set active screen directly (1-5)
+// Set active screen directly (1-5). Screens set to None aren't shown.
 void ui_set_screen(int screen_num);
+
+// ── Screen geometry ─────────────────────────────────────────────────────
+// LVGL draws the whole 800x480 panel. Display types laid out for the
+// original 480x480 UI (gauges, Single, Dual, Gauge + Value, Position) put
+// their objects in a 480x480 "body" centred on the screen; the wide types
+// (Quad/Hex/Octo, Graph, Compass, Attitude, Anchor, AIS, Wind) use the whole
+// screen, keeping the 480 layout's edge margins and adding the extra
+// UI_WIDE_DX pixels in the middle.
+#define UI_SCR_W   800
+#define UI_SCR_H   480
+#define UI_BODY_W  480
+#define UI_WIDE_DX (UI_SCR_W - UI_BODY_W)   // 320
+// The panel's pixels aren't square: 800x480 over a 154.21 x 85.92 mm screen
+// makes each one ~7.7% wider than tall, so a circle that's round in pixels
+// looks oval. The wide screens draw circles (and anything that turns, like
+// the horizon and pointers) with x distances scaled by this, so they look
+// round. = (85.92 / 480) / (154.21 / 800)
+#define UI_PX_ASPECT_X 0.9286f
+// Width an image of width w is drawn at so it looks the right shape on the
+// glass, and a row-by-row resample of RGB565 pixels to that width. The
+// 480x480 gauge dials (and any .bin image, see rgb565_decoder.cpp) are
+// squashed this way so round dials look round.
+int  ui_round_width(int w);
+void ui_squash_rgb565(const uint16_t* src, int src_w, int h, uint16_t* dst, int dst_w);
+// The built-in default dial, squashed (falls back to the original if there's
+// no memory for the copy).
+const lv_img_dsc_t* ui_img_default_round(void);
+// x on a 480x480 gauge layout → where it goes on the squashed dial
+lv_coord_t ui_round_x(float x);
+lv_obj_t* ui_screen_obj(int idx);       // 0-based; the full screen, NULL if out of range
+lv_obj_t* ui_screen_body(int idx);      // 0-based; the centred 480x480 area
+lv_obj_t* ui_create_screen_body(lv_obj_t* scr, int idx);   // for ui_ScreenN.c
+
+// Screens whose Display Type is None are skipped when swiping and by
+// auto-scroll.
+bool ui_screen_enabled(int idx);        // 0-based
+int  ui_first_enabled_screen(void);     // 1-based; 1 if every screen is None
+// If the current screen has just been set to None, move to the next one shown.
+void ui_leave_disabled_screen(void);
 
 #ifdef __cplusplus
 } /*extern "C"*/

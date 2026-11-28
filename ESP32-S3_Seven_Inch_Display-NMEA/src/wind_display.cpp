@@ -17,12 +17,19 @@
 #include "ui.h"
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
+#include "network_setup.h"   // get_custom_label
 #include <Arduino.h>
+
+// Label overrides: slots 0 / 1 are the bottom fields (main.cpp), 2 AWS, 3 AWA, 4 TWA
+static const char* wlabel(int n, int slot, const char* def) {
+    const char* l = get_custom_label(n, slot);
+    return l[0] ? l : def;
+}
 #include <math.h>
 #include <esp_attr.h>
 
 // ─── Geometry ───────────────────────────────────────────────────────────────
-#define CX            240
+#define CX            (UI_SCR_W / 2)   // full panel width; side fields keep their edge margins
 #define CY            275     // dial centre: top of the dial sits just under AWS
 #define R_BAND_OUT    190
 #define BAND_W         16
@@ -113,11 +120,13 @@ static float norm180(float a) {          // -180 < a <= 180, starboard positive
 
 static bool ok(float v) { return !isnan(v); }
 
-// Angle from the bow (0 = up, clockwise) + radius → screen point
+// Angle from the bow (0 = up, clockwise) + radius → screen point. x is
+// scaled by UI_PX_ASPECT_X (the panel's pixels are wider than tall) so the
+// dial is round on the glass.
 static lv_point_t polar(float deg, float r) {
     float rad = deg * (float)M_PI / 180.0f;
     lv_point_t p;
-    p.x = (lv_coord_t)lroundf(CX + r * sinf(rad));
+    p.x = (lv_coord_t)lroundf(CX + r * sinf(rad) * UI_PX_ASPECT_X);
     p.y = (lv_coord_t)lroundf(CY - r * cosf(rad));
     return p;
 }
@@ -125,7 +134,7 @@ static lv_point_t polar(float deg, float r) {
 // Point offset sideways (+ = clockwise side) from the radial line at deg
 static lv_point_t polar_side(float deg, float r, float side) {
     float rad = deg * (float)M_PI / 180.0f;
-    float x = CX + r * sinf(rad) + side * cosf(rad);
+    float x = CX + (r * sinf(rad) + side * cosf(rad)) * UI_PX_ASPECT_X;
     float y = CY - r * cosf(rad) + side * sinf(rad);
     lv_point_t p = { (lv_coord_t)lroundf(x), (lv_coord_t)lroundf(y) };
     return p;
@@ -139,20 +148,29 @@ static lv_obj_t* make_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t 
     return l;
 }
 
-static lv_obj_t* make_arc(lv_obj_t* parent, uint16_t start, uint16_t end, lv_color_t col) {
-    lv_obj_t* a = lv_arc_create(parent);
-    lv_obj_set_size(a, R_BAND_OUT * 2, R_BAND_OUT * 2);
-    lv_obj_set_pos(a, CX - R_BAND_OUT, CY - R_BAND_OUT);
-    lv_arc_set_bg_angles(a, start, end);
-    lv_arc_set_angles(a, start, start);              // no indicator
-    lv_obj_remove_style(a, NULL, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(a, BAND_W, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(a, col, LV_PART_MAIN);
-    lv_obj_set_style_arc_rounded(a, false, LV_PART_MAIN);
-    lv_obj_set_style_arc_opa(a, LV_OPA_TRANSP, LV_PART_INDICATOR);
-    lv_obj_set_style_pad_all(a, 0, 0);
-    lv_obj_clear_flag(a, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    return a;
+// Dial band from bow angle `from` to `to` (clockwise), as quads around the
+// (x-scaled) circle: an lv_arc can only be round in pixels. Each quad
+// overlaps the next by half a degree so no seam shows between them.
+static void draw_band(lv_draw_ctx_t* ctx, float from, float to, lv_color_t col) {
+    lv_draw_rect_dsc_t rd;
+    lv_draw_rect_dsc_init(&rd);
+    rd.bg_color = col; rd.bg_opa = LV_OPA_COVER;
+    const float step = 5.0f, r_in = R_BAND_OUT - BAND_W;
+    const bool closed = to - from >= 360.0f;    // full ring: overlap where it closes too
+    for (float a = from; a < to - 0.01f; a += step) {
+        float a0 = (a > from || closed) ? a - 0.5f : a;
+        float a1 = a + step < to ? a + step : to;
+        lv_point_t q[4] = { polar(a0, R_BAND_OUT), polar(a1, R_BAND_OUT),
+                            polar(a1, r_in), polar(a0, r_in) };
+        lv_draw_polygon(ctx, &rd, q, 4);
+    }
+}
+
+static void dial_draw_cb(lv_event_t* e) {
+    lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
+    draw_band(ctx, 0, 360, COL_NAVY);
+    draw_band(ctx, -60, -20, COL_PORT);    // close-hauled zones, 20-60° each side
+    draw_band(ctx, 20, 60, COL_STBD);
 }
 
 // Angle from the bow as "18°" plus a side letter ("S", "P", or "" dead ahead/astern)
@@ -211,8 +229,9 @@ static void draw_pointer(lv_draw_ctx_t* ctx, float deg, lv_color_t col, const ch
 
     // Badge at the back of the pointer
     lv_point_t c = polar_side(deg, R_BADGE, badge_side);
-    lv_area_t ba = { (lv_coord_t)(c.x - BADGE_R), (lv_coord_t)(c.y - BADGE_R),
-                     (lv_coord_t)(c.x + BADGE_R), (lv_coord_t)(c.y + BADGE_R) };
+    const lv_coord_t bx = (lv_coord_t)lroundf(BADGE_R * UI_PX_ASPECT_X);   // round on the glass
+    lv_area_t ba = { (lv_coord_t)(c.x - bx), (lv_coord_t)(c.y - BADGE_R),
+                     (lv_coord_t)(c.x + bx), (lv_coord_t)(c.y + BADGE_R) };
     rd.radius = LV_RADIUS_CIRCLE;
     lv_draw_rect(ctx, &rd, &ba);
     lv_draw_label_dsc_t td;
@@ -382,10 +401,15 @@ void wind_display_create(int n) {
     lv_obj_set_style_pad_all(s.bg, 0, 0);
     lv_obj_clear_flag(s.bg, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
-    // Dial band and close-hauled zones (LVGL arc angles: 0 = 3 o'clock, clockwise)
-    make_arc(s.bg, 0, 360, COL_NAVY);
-    make_arc(s.bg, 210, 250, COL_PORT);    // port 60-20°
-    make_arc(s.bg, 290, 330, COL_STBD);    // starboard 20-60°
+    // Dial band and close-hauled zones, drawn by dial_draw_cb
+    {
+        lv_obj_t* dial = lv_obj_create(s.bg);
+        lv_obj_remove_style_all(dial);
+        lv_obj_set_size(dial, UI_SCR_W, UI_SCR_H);
+        lv_obj_set_pos(dial, 0, 0);
+        lv_obj_clear_flag(dial, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(dial, dial_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    }
 
     // Ticks every 10°, longer every 30°
     for (int i = 0; i < N_TICKS; i++) {
@@ -421,6 +445,7 @@ void wind_display_create(int n) {
             float y = bow_y + t * (stern_y - bow_y);
             float hw = (t < 0.65f) ? beam * sinf(t / 0.65f * (float)M_PI / 2)
                                    : beam - (beam - stern) * (t - 0.65f) / 0.35f;
+            hw *= UI_PX_ASPECT_X;             // same proportions on the glass
             w_hull_pts[n][i] = { (lv_coord_t)lroundf(CX - hw), (lv_coord_t)lroundf(y) };
             w_hull_pts[n][N_HULL - 1 - i] = { (lv_coord_t)lroundf(CX + hw), (lv_coord_t)lroundf(y) };
         }
@@ -443,7 +468,7 @@ void wind_display_create(int n) {
     // Pointers and drift arrow: one full-screen layer drawn in a draw event
     s.dyn = lv_obj_create(s.bg);
     lv_obj_remove_style_all(s.dyn);
-    lv_obj_set_size(s.dyn, 480, 480);
+    lv_obj_set_size(s.dyn, UI_SCR_W, UI_SCR_H);
     lv_obj_set_pos(s.dyn, 0, 0);
     lv_obj_clear_flag(s.dyn, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s.dyn, dyn_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)n);
@@ -459,19 +484,19 @@ void wind_display_create(int n) {
     lv_obj_set_style_text_align(s.aws_unit, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(s.aws_unit, CX - 80, TOP_LBL_Y);
     {
-        char t[24]; snprintf(t, sizeof(t), "AWS  %s", speed_unit_label());
+        char t[48]; snprintf(t, sizeof(t), "%s  %s", wlabel(n, 2, "AWS"), speed_unit_label());
         lv_label_set_text(s.aws_unit, t);
     }
 
     // AWA top-left, TWA top-right, each in its pointer's colour, same size as
     // the bottom fields
-    lv_obj_t* awal = make_label(s.bg, &inter_16, COL_LABEL, "AWA");
+    lv_obj_t* awal = make_label(s.bg, &inter_16, COL_LABEL, wlabel(n, 3, "AWA"));
     lv_obj_set_pos(awal, 12, TOP_LBL_Y);
     s.awa_val  = make_label(s.bg, &inter_48, COL_APPARENT, "--");
     s.awa_side = make_label(s.bg, &inter_24, COL_STBD, "");
     set_angle_pair(s.awa_val, s.awa_side, NAN, false);
 
-    lv_obj_t* twal = make_label(s.bg, &inter_16, COL_LABEL, "TWA");
+    lv_obj_t* twal = make_label(s.bg, &inter_16, COL_LABEL, wlabel(n, 4, "TWA"));
     lv_obj_align(twal, LV_ALIGN_TOP_RIGHT, -12, TOP_LBL_Y);
     s.twa_calc = make_label(s.bg, &inter_16, COL_TRUE, "calc");
     lv_obj_align_to(s.twa_calc, twal, LV_ALIGN_OUT_LEFT_MID, -6, 0);
@@ -611,7 +636,7 @@ void wind_display_update(int n, const WindInputs* in) {
     if (ok(aws)) snprintf(buf, sizeof(buf), "%.1f", convert_speed(aws)); else strcpy(buf, "--");
     set_if_changed(s.aws_val, buf);
     {
-        char t[24]; snprintf(t, sizeof(t), "AWS  %s", speed_unit_label());
+        char t[48]; snprintf(t, sizeof(t), "%s  %s", wlabel(n, 2, "AWS"), speed_unit_label());
         set_if_changed(s.aws_unit, t);
     }
 
@@ -632,7 +657,7 @@ void wind_display_update(int n, const WindInputs* in) {
 }
 
 void wind_display_update_field(int n, int side, int use_default,
-                               float value, const char* unit, const char* description) {
+                               const char* text, const char* unit, const char* description) {
     if (n < 0 || n >= NUM_SCREENS || side < 0 || side > 1 || !w[n].bg) return;
     WindScreen& s = w[n];
     char vbuf[24];
@@ -642,12 +667,12 @@ void wind_display_update_field(int n, int side, int use_default,
 
     if (use_default) {
         if (side == 0) {
-            d = "TWS";
+            d = (description && description[0]) ? description : "TWS";
             if (ok(s.tws_ms)) { snprintf(vbuf, sizeof(vbuf), "%.1f", convert_speed(s.tws_ms)); u = speed_unit_label(); }
             else strcpy(vbuf, "--");
             calc = s.true_calc && ok(s.tws_ms);
         } else {
-            d = "TWD";
+            d = (description && description[0]) ? description : "TWD";
             if (ok(s.twd_deg)) {
                 snprintf(vbuf, sizeof(vbuf), "%03d\xc2\xb0", (int)lroundf(s.twd_deg) % 360);
                 u = s.twd_mag ? "M" : "T";
@@ -655,8 +680,7 @@ void wind_display_update_field(int n, int side, int use_default,
             calc = s.twd_calc && ok(s.twd_deg);
         }
     } else {
-        if (isnan(value)) strcpy(vbuf, "--");
-        else snprintf(vbuf, sizeof(vbuf), "%.1f", value);
+        snprintf(vbuf, sizeof(vbuf), "%s", text ? text : "--");
         u = unit ? unit : "";
         d = description ? description : "";
     }

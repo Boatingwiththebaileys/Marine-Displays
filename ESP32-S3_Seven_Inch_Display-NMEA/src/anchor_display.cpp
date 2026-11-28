@@ -1,6 +1,6 @@
 // anchor_display.cpp — Anchor alarm with top-down chart view
 //
-// Layout (480×480):
+// Layout (full 800×480 panel; the ring is sized by the map height):
 //   - Full black background
 //   - Alarm circle inset at ALARM_RING_R px from centre (= 85% of half-screen)
 //   - Anchor icon at centre (always)
@@ -20,6 +20,8 @@
 #include "signalk_config.h"
 #include "nmea2000_config.h"
 #include "ui_Settings.h"
+#include "network_setup.h"   // get_custom_label: depth label override (slot 0)
+#include "unit_convert.h"
 #include <math.h>
 #include <Preferences.h>
 #include <Arduino.h>
@@ -28,12 +30,12 @@
 #include "ui.h"
 
 // ── Constants ────────────────────────────────────────────────────────────────
-#define SCR_W       480
-#define SCR_H       480
-#define CX          240
-#define CY          240
+#define SCR_W       UI_SCR_W
+#define SCR_H       UI_SCR_H
+#define CX          (SCR_W / 2)
+#define CY          (SCR_H / 2)
 
-// Alarm ring is drawn at 85% of half-screen width
+// Alarm ring: 85% of half the screen height (fits the map area)
 #define ALARM_RING_R    204          // pixels (= 0.85 × 240)
 
 // Boat icon is clipped to this radius (slightly outside alarm ring)
@@ -110,6 +112,14 @@ struct AnchorState {
 
 static AnchorState g_state[NUM_SCREENS];
 
+// What the map shows: it's only redrawn when one of these changes
+struct AnchorDrawKey {
+    float lat, lon, cog, sog, depth, anchor_lat, anchor_lon, radius, max_drift;
+    uint32_t armed, track_head, track_count;
+};
+static AnchorDrawKey g_drawn_key[NUM_SCREENS];
+static bool g_force_draw[NUM_SCREENS];      // set when the screen is built
+
 // ── Haversine distance (metres) ──────────────────────────────────────────────
 static float haversine_m(float lat1, float lon1, float lat2, float lon2) {
     const float R = 6371000.0f;
@@ -167,7 +177,7 @@ static void canvas_circle(lv_obj_t* cv, int cx, int cy, int r, lv_color_t c, int
         if (rr <= 0) break;
         for (int i = 0; i < 720; i++) {
             float a = (i * 3.14159f * 2.0f) / 720.0f;
-            canvas_px(cv, cx + (int)(rr * cosf(a)), cy + (int)(rr * sinf(a)), c);
+            canvas_px(cv, cx + (int)(rr * cosf(a) * UI_PX_ASPECT_X), cy + (int)(rr * sinf(a)), c);
         }
     }
 }
@@ -202,13 +212,13 @@ static void canvas_arrow(lv_obj_t* cv, int cx, int cy, float cog_deg, lv_color_t
     float fa   = (cog_deg - 90.0f) * (float)DEG_TO_RAD;
     float perp = fa + (float)M_PI_2;
     // Tip: 13px forward
-    int tx = cx + (int)(13.0f * cosf(fa));
+    int tx = cx + (int)(13.0f * cosf(fa) * UI_PX_ASPECT_X);
     int ty = cy + (int)(13.0f * sinf(fa));
     // Base centre: 8px back; base half-width: 7px
-    float bx = cx - 8.0f * cosf(fa);
+    float bx = cx - 8.0f * cosf(fa) * UI_PX_ASPECT_X;
     float by = cy - 8.0f * sinf(fa);
-    int lx = (int)(bx + 7.0f * cosf(perp)),  ly = (int)(by + 7.0f * sinf(perp));
-    int rx = (int)(bx - 7.0f * cosf(perp)),  ry = (int)(by - 7.0f * sinf(perp));
+    int lx = (int)(bx + 7.0f * cosf(perp) * UI_PX_ASPECT_X),  ly = (int)(by + 7.0f * sinf(perp));
+    int rx = (int)(bx - 7.0f * cosf(perp) * UI_PX_ASPECT_X),  ry = (int)(by - 7.0f * sinf(perp));
     canvas_triangle(cv, tx, ty, lx, ly, rx, ry, c);
 }
 
@@ -345,14 +355,17 @@ void anchor_display_create(int n) {
 
     // ── D-pad: anchor nudge buttons (bottom-right of map area) ───────────────
     // Each tap moves anchor by 10% of alarm radius. Uses symbol font (no inter_* needed).
+    // Positions are from the 480 px layout, moved over to keep the same
+    // distance from the right edge.
     {
         struct DpadDef { int x, y, dir; const char* sym; };
+        const int dx = UI_WIDE_DX;
         const DpadDef dp[5] = {
-            { 408, 282, 0, LV_SYMBOL_UP    },   // ▲ North
-            { 374, 318, 1, LV_SYMBOL_LEFT  },   // ◄ West
-            { 442, 318, 2, LV_SYMBOL_RIGHT },   // ► East
-            { 408, 354, 3, LV_SYMBOL_DOWN  },   // ▼ South
-            { 408, 318, 4, LV_SYMBOL_HOME  },   // ⌂ Recentre anchor on boat
+            { 408 + dx, 282, 0, LV_SYMBOL_UP    },   // ▲ North
+            { 374 + dx, 318, 1, LV_SYMBOL_LEFT  },   // ◄ West
+            { 442 + dx, 318, 2, LV_SYMBOL_RIGHT },   // ► East
+            { 408 + dx, 354, 3, LV_SYMBOL_DOWN  },   // ▼ South
+            { 408 + dx, 318, 4, LV_SYMBOL_HOME  },   // ⌂ Recentre anchor on boat
         };
         for (int d = 0; d < 5; d++) {
             lv_obj_t* btn = lv_obj_create(a_bg[n]);
@@ -532,6 +545,7 @@ void anchor_display_create(int n) {
     }, LV_EVENT_CLICKED, NULL);
 
     a_created[n] = true;
+    g_force_draw[n] = true;
     Serial.printf("[ANCHOR] Created on screen %d\n", n);
 }
 
@@ -554,7 +568,7 @@ void anchor_display_touch(int n, int x, int y) {
 
     // Pixel offset from centre of map
     float px_per_m = (float)ALARM_RING_R / g_state[n].radius_m;
-    float dx_px = (float)(x - CX);
+    float dx_px = (float)(x - CX) / UI_PX_ASPECT_X;   // x is drawn scaled (see ui.h)
     float dy_px = (float)(y - MAP_CY);
 
     // Convert pixel offset to metres (dy inverted: screen y increases downward = south)
@@ -620,6 +634,24 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     }
 
     // ── Redraw canvas ────────────────────────────────────────────────────────
+    // At most twice a second: the map is 800x390, and redrawing it on every
+    // 100 ms update kept the PSRAM bus busy (the display's frame buffer is
+    // there too). Taps on the buttons show within half a second.
+    // And only when something on it has changed (new GPS fix, a button).
+    static uint32_t last_draw_ms[NUM_SCREENS] = {};
+    AnchorDrawKey key;
+    memset(&key, 0, sizeof(key));               // compared with memcmp: no stray bytes
+    key.lat = own_lat; key.lon = own_lon; key.cog = cog_deg; key.sog = sog_ms; key.depth = depth_m;
+    key.anchor_lat = g_state[n].anchor_lat; key.anchor_lon = g_state[n].anchor_lon;
+    key.radius = g_state[n].radius_m; key.max_drift = g_state[n].max_drift_m;
+    key.armed = g_state[n].alarm_armed; key.track_head = g_state[n].track_head;
+    key.track_count = g_state[n].track_count;
+    bool changed = g_force_draw[n] || memcmp(&key, &g_drawn_key[n], sizeof(key)) != 0;
+    bool redraw = changed && (g_force_draw[n] || now - last_draw_ms[n] >= 500);
+    if (redraw) {
+    last_draw_ms[n] = now;
+    g_drawn_key[n] = key;
+    g_force_draw[n] = false;
     lv_canvas_fill_bg(a_canvas[n], lv_color_make(8, 12, 20), LV_OPA_COVER);
 
     // Scale: ALARM_RING_R pixels = radius_m metres
@@ -641,7 +673,7 @@ void anchor_display_update(int n, float own_lat, float own_lon,
             // Offset from reference in metres
             float north = (tlat - ref_lat) * 111111.0f;
             float east  = (tlon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
-            int tx = CX  + (int)(east  * px_per_m);
+            int tx = CX  + (int)(east  * px_per_m * UI_PX_ASPECT_X);
             int ty = MAP_CY - (int)(north * px_per_m);   // north = up = negative screen y
             // Fade colour: newer = brighter
             float frac = (float)i / (float)(cnt > 1 ? cnt - 1 : 1);
@@ -671,10 +703,11 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     if (has_gps && has_anchor) {
         float north = (own_lat - ref_lat) * 111111.0f;
         float east  = (own_lon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
-        int bx2 = CX  + (int)(east  * px_per_m);
+        int bx2 = CX  + (int)(east  * px_per_m * UI_PX_ASPECT_X);
         int by2 = MAP_CY - (int)(north * px_per_m);
-        // Clamp to BOAT_CLIP_R from map centre
-        float d = sqrtf((float)((bx2 - CX) * (bx2 - CX) + (by2 - MAP_CY) * (by2 - MAP_CY)));
+        // Clamp to BOAT_CLIP_R from map centre (distance as seen on the glass)
+        float ddx = (float)(bx2 - CX) / UI_PX_ASPECT_X;
+        float d = sqrtf(ddx * ddx + (float)((by2 - MAP_CY) * (by2 - MAP_CY)));
         if (d > BOAT_CLIP_R) {
             bx2 = CX  + (int)((bx2 - CX)  * BOAT_CLIP_R / d);
             by2 = MAP_CY + (int)((by2 - MAP_CY) * BOAT_CLIP_R / d);
@@ -684,6 +717,7 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     }
 
     lv_obj_invalidate(a_canvas[n]);
+    } // redraw
 
     // ── Status label ──────────────────────────────────────────────────────────
     if (!a_status_lbl[n]) return;
@@ -695,16 +729,20 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     } else {
         float brg_from = isnan(brg_to_anchor) ? 0.0f :
             fmodf(brg_to_anchor + 180.0f, 360.0f);  // bearing FROM anchor
-        snprintf(buf, sizeof(buf), "%.0fm  %.0f\xc2\xb0  Max:%.0fm",
-            dist_m, brg_from, g_state[n].max_drift_m);
+        snprintf(buf, sizeof(buf), "%.0fm  %03d\xc2\xb0  Max:%.0fm",
+            dist_m, (int)lroundf(brg_from) % 360, g_state[n].max_drift_m);
     }
     lv_label_set_text(a_status_lbl[n], buf);
 
     // ── Depth label ───────────────────────────────────────────────────────────
     if (a_depth_lbl[n]) {
         if (!isnan(depth_m)) {
-            char dbuf[32];
-            snprintf(dbuf, sizeof(dbuf), "D: %.1fm", depth_m);
+            // Label override in slot 0; depth in the chosen units
+            char dbuf[48];
+            const char* l = get_custom_label(n, 0);
+            String du;
+            float dv = convert_unit(depth_m, String("m_depth"), du);
+            snprintf(dbuf, sizeof(dbuf), "%s: %.1f%s", l[0] ? l : "D", dv, du.c_str());
             lv_label_set_text(a_depth_lbl[n], dbuf);
             a_depth_lbl_used[n] = true;
         } else if (!a_depth_lbl_used[n]) {

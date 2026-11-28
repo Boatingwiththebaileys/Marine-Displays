@@ -272,9 +272,8 @@ void Lvgl_Touchpad_Read( lv_indev_drv_t * indev_drv, lv_indev_data_t * data )
   Touch_Read_Data();
   uint8_t touchpad_pressed = Touch_Get_XY(touchpad_x, touchpad_y, strength, &touchpad_cnt, GT911_LCD_TOUCH_MAX_POINTS);
 
-  // Touch reports 800x480 panel coordinates; the UI is the 480x480 area in
-  // the middle. Touches on the black bars either side don't reach LVGL
-  // (they still wake the screen).
+  // Touch reports 800x480 panel coordinates and LVGL draws the whole panel,
+  // so the offsets are 0; kept so a narrower UI could be centred again.
   bool in_ui = false;
   if (touchpad_pressed && touchpad_cnt > 0) {
     int ux = (int)touchpad_x[0] - UI_X_OFFSET;
@@ -351,9 +350,10 @@ void Lvgl_Init(void)
   lv_fs_drv_register(&fs_drv);
   ESP_LOGI(TAG_LVGL, "LVGL SD card filesystem driver registered (S:)");
   
-  // Use 1/5 screen LVGL buffers to reduce number of redraw passes
-  // Larger buffers = fewer passes = less visible jumping during redraws
-  size_t lv_buf_px = (ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 5);
+  // 46080 px: 1/5 of the original 480x480 UI, ~57 rows of the 800 px wide
+  // screen. Kept the same size when LVGL went to the full panel width, as it
+  // lives in internal RAM (a fifth of 800x480 would take another ~60 KB).
+  size_t lv_buf_px = (480 * 480 / 5);
   size_t lv_buf_bytes = lv_buf_px * sizeof(lv_color_t);
   const size_t lv_buf_align = 64;
   // One draw buffer, in internal RAM (fastest to draw into). A second buffer
@@ -381,8 +381,7 @@ void Lvgl_Init(void)
   // The 7" panel is mounted upright; "Rotate 180°" on the Device Settings page
   // flips it for upside-down mounting. LVGL rotates each draw buffer in place
   // before the flush, and flips touch points to match, so the flush and touch
-  // code here stay in UI coordinates. The UI is centred on the panel, so a
-  // 180° turn of the 480x480 area is a 180° turn of the whole panel.
+  // code here stay in UI coordinates.
   // load_preferences() has run by now (see setup() in main.cpp).
   disp_drv.sw_rotate = 1;
   disp_drv.rotated = display_rotate_180 ? LV_DISP_ROT_180 : LV_DISP_ROT_NONE;

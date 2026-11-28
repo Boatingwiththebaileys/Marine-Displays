@@ -7,6 +7,7 @@
 #include "screen_config_c_api.h"
 #include "signalk_config.h"
 #include "nmea2000_config.h"
+#include "network_setup.h"   // get_custom_label: Trim / Heel / ROT label overrides (slots 0-2)
 #include <math.h>
 #include <Preferences.h>
 #include <Arduino.h>
@@ -17,8 +18,8 @@
 // Fonts are declared in ui.h / font headers included above
 
 // ── Constants ────────────────────────────────────────────────────────
-#define SCR_W 480
-#define SCR_H 480
+#define SCR_W UI_SCR_W     // full panel width: everything is placed from the centre
+#define SCR_H UI_SCR_H
 #define CX    (SCR_W / 2)
 #define CY    (SCR_H / 2)
 #define DEG2RAD(d) ((d) * 3.14159265f / 180.0f)
@@ -56,6 +57,7 @@ static lv_obj_t* a_arc_tick[NUM_SCREENS][NUM_ARC_TICKS];
 static lv_obj_t* a_arc_lbl[NUM_SCREENS][NUM_ARC_TICKS]; // labels
 
 static bool a_created[NUM_SCREENS] = {};
+static bool a_drawn[NUM_SCREENS] = {};      // drawn since created (see attitude_display_update)
 
 // ── Helper: get parent screen object ─────────────────────────────────
 static lv_obj_t* get_screen_obj(int s) {
@@ -91,6 +93,23 @@ void attitude_load_calibration(void) {
         prefs.end();
         Serial.printf("[IMU] Calibration loaded: pitch=%.2f roll=%.2f\n", g_cal_pitch, g_cal_roll);
     }
+}
+
+void attitude_get_level(float *pitch_deg, float *roll_deg) {
+    *pitch_deg = g_cal_pitch;
+    *roll_deg  = g_cal_roll;
+}
+
+void attitude_set_level(float pitch_deg, float roll_deg) {
+    g_cal_pitch = isnan(pitch_deg) ? 0.0f : pitch_deg;
+    g_cal_roll  = isnan(roll_deg)  ? 0.0f : roll_deg;
+    Preferences prefs;
+    if (prefs.begin("imu_cal", false)) {
+        prefs.putFloat("pitch", g_cal_pitch);
+        prefs.putFloat("roll",  g_cal_roll);
+        prefs.end();
+    }
+    Serial.printf("[ATTITUDE] Level set: pitch_offset=%.2f roll_offset=%.2f\n", g_cal_pitch, g_cal_roll);
 }
 
 void attitude_calibrate_level(void) {
@@ -259,6 +278,7 @@ void attitude_display_create(int n) {
     lv_obj_align(a_yaw_txt[n], LV_ALIGN_BOTTOM_MID, 0, -20);
 
     a_created[n] = true;
+    a_drawn[n] = false;
     Serial.printf("[ATTITUDE] Created on screen %d\n", n);
 }
 
@@ -266,6 +286,13 @@ void attitude_display_create(int n) {
 
 void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_rate_dps) {
     if (n < 0 || n >= NUM_SCREENS || !a_created[n]) return;
+
+    // Nothing to redraw if nothing has visibly changed (called every 100 ms)
+    static float last_p[NUM_SCREENS], last_r[NUM_SCREENS], last_y[NUM_SCREENS];
+    if (a_drawn[n] && fabsf(pitch_deg - last_p[n]) < 0.05f && fabsf(roll_deg - last_r[n]) < 0.05f &&
+        fabsf(yaw_rate_dps - last_y[n]) < 0.01f) return;
+    a_drawn[n] = true;
+    last_p[n] = pitch_deg; last_r[n] = roll_deg; last_y[n] = yaw_rate_dps;
 
     // Clamp for display sanity
     if (pitch_deg > 60.0f)  pitch_deg = 60.0f;
@@ -296,10 +323,10 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
 
     // ── Horizon line (rotated across center) ─────────────────────────
     static lv_point_t h_pts[NUM_SCREENS][2];
-    int hw = 400; // half-width of line
-    h_pts[n][0].x = CX + (int)(-hw * cos_r);
+    int hw = SCR_W; // half-width of line: reaches the screen edges at any roll
+    h_pts[n][0].x = CX + (int)(-hw * cos_r * UI_PX_ASPECT_X);   // true roll angle on the glass (see ui.h)
     h_pts[n][0].y = (int)(horizon_y + hw * sin_r);
-    h_pts[n][1].x = CX + (int)(hw * cos_r);
+    h_pts[n][1].x = CX + (int)(hw * cos_r * UI_PX_ASPECT_X);
     h_pts[n][1].y = (int)(horizon_y - hw * sin_r);
     lv_line_set_points(a_horizon_line[n], h_pts[n], 2);
 
@@ -312,7 +339,7 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
         float dy = py - horizon_y;
         float rx = dx * cos_r - dy * sin_r;
         float ry = dx * sin_r + dy * cos_r;
-        int lx = CX + (int)rx + LADDER_HW + 70; // offset right of ladder, clear of roll arc
+        int lx = CX + (int)(rx * UI_PX_ASPECT_X) + LADDER_HW + 70; // offset right of ladder, clear of roll arc
         int ly = (int)(horizon_y + ry) - 18;  // shift up away from lines
         lv_obj_set_pos(a_pitch_lbl[n][i], lx, ly);
 
@@ -327,9 +354,9 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
     for (int i = 0; i < NUM_ARC_TICKS; i++) {
         // Tick angle on the arc (0° = straight up, negative = left)
         float a = DEG2RAD(arc_angles_deg[i] - 90.0f); // -90 so 0° is top
-        float x_inner = CX + (ARC_R - ARC_TICK_LEN) * cosf(a);
+        float x_inner = CX + (ARC_R - ARC_TICK_LEN) * cosf(a) * UI_PX_ASPECT_X;   // round arc on the glass
         float y_inner = CY + (ARC_R - ARC_TICK_LEN) * sinf(a);
-        float x_outer = CX + ARC_R * cosf(a);
+        float x_outer = CX + ARC_R * cosf(a) * UI_PX_ASPECT_X;
         float y_outer = CY + ARC_R * sinf(a);
 
         static lv_point_t tick_pts[NUM_SCREENS][NUM_ARC_TICKS][2];
@@ -340,7 +367,7 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
         lv_line_set_points(a_arc_tick[n][i], tick_pts[n][i], 2);
 
         // Label just outside the arc
-        float x_lbl = CX + (ARC_R + 18) * cosf(a);
+        float x_lbl = CX + (ARC_R + 18) * cosf(a) * UI_PX_ASPECT_X;
         float y_lbl = CY + (ARC_R + 18) * sinf(a);
         lv_obj_set_pos(a_arc_lbl[n][i], (int)x_lbl - 8, (int)y_lbl - 8);
     }
@@ -348,11 +375,11 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
     // ── Roll pointer (gold triangle pointing inward at the roll angle)
     {
         float a = DEG2RAD(roll_deg - 90.0f);
-        float x_tip  = CX + (ARC_R - ARC_TICK_LEN - 4) * cosf(a);
+        float x_tip  = CX + (ARC_R - ARC_TICK_LEN - 4) * cosf(a) * UI_PX_ASPECT_X;
         float y_tip  = CY + (ARC_R - ARC_TICK_LEN - 4) * sinf(a);
-        float x_base_l = CX + ARC_R * cosf(a - 0.06f);
+        float x_base_l = CX + ARC_R * cosf(a - 0.06f) * UI_PX_ASPECT_X;
         float y_base_l = CY + ARC_R * sinf(a - 0.06f);
-        float x_base_r = CX + ARC_R * cosf(a + 0.06f);
+        float x_base_r = CX + ARC_R * cosf(a + 0.06f) * UI_PX_ASPECT_X;
         float y_base_r = CY + ARC_R * sinf(a + 0.06f);
 
         static lv_point_t ptr_pts[NUM_SCREENS][4];
@@ -367,19 +394,23 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
     {
         char buf[32];
         const char* p_dir = (pitch_deg >= 0) ? "Bow Up" : "Bow Dn";
-        snprintf(buf, sizeof(buf), "Trim:%+.1f\xC2\xB0 %s", pitch_deg, p_dir);
+        // Labels: overrides in slots 0 (Trim), 1 (Heel), 2 (ROT)
+        const char* l_trim = get_custom_label(n, 0); if (!l_trim[0]) l_trim = "Trim";
+        const char* l_heel = get_custom_label(n, 1); if (!l_heel[0]) l_heel = "Heel";
+        const char* l_rot  = get_custom_label(n, 2); if (!l_rot[0])  l_rot  = "ROT";
+        snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_trim, pitch_deg, p_dir);
         lv_label_set_text(a_pitch_txt[n], buf);
         lv_obj_align(a_pitch_txt[n], LV_ALIGN_BOTTOM_LEFT, 20, -50);
 
         const char* r_dir = (roll_deg >= 0) ? "Stbd" : "Port";
-        snprintf(buf, sizeof(buf), "Heel:%+.1f\xC2\xB0 %s", roll_deg, r_dir);
+        snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_heel, roll_deg, r_dir);
         lv_label_set_text(a_roll_txt[n], buf);
         lv_obj_align(a_roll_txt[n], LV_ALIGN_BOTTOM_RIGHT, -20, -50);
 
         // Rate of turn in °/min for marine convention
         float rot_deg_min = yaw_rate_dps * 60.0f;
         const char* rot_dir = (rot_deg_min >= 0) ? "S" : "P"; // Stbd / Port
-        snprintf(buf, sizeof(buf), "ROT: %.0f\xC2\xB0/m %s", fabsf(rot_deg_min), rot_dir);
+        snprintf(buf, sizeof(buf), "%s: %.0f\xC2\xB0/m %s", l_rot, fabsf(rot_deg_min), rot_dir);
         lv_label_set_text(a_yaw_txt[n], buf);
         lv_obj_align(a_yaw_txt[n], LV_ALIGN_BOTTOM_MID, 0, -20);
     }

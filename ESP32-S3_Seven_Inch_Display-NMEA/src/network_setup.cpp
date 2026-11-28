@@ -18,6 +18,11 @@
 #include "signalk_config.h"
 #include "gauge_config.h"
 #include "screen_config_c_api.h"
+#include "multi_value_display.h"   // multi_value_count
+#include "nmea0183_fields.h"       // NMEA 0183 fields in the dropdowns
+#include "nav_display.h"           // nav_read_attitude (Set Level)
+#include "screen_sources.h"        // data sources of the Wind / AIS / Position / Anchor / Attitude screens
+#include <algorithm>
 #include "nmea2000_config.h"
 #include "ui_Settings.h"
 #include <FS.h>
@@ -250,18 +255,22 @@ volatile uint32_t g_own_mmsi = 0;
 // 10 SignalK paths: [screen][gauge] => idx = s*2+g
 String signalk_paths[NUM_SCREENS * 2];
 
-// Custom display labels — up to 4 per screen, stored in /config/screen_labels.txt.
+// Custom display labels — up to 12 per screen (LABEL_SLOTS), kept in NVS and
+// in /config/screen_labels12.txt.
 // Slot mapping per screen (index = screen_idx * 4 + slot):
 //   slot 0 — primary:   Number / Dual-top / Quad-TL / GaugeNum-center / Graph-primary
 //   slot 1 — secondary: Dual-bottom / Quad-TR / Graph-secondary
 //   slot 2 — tertiary:  Quad-BL
 //   slot 3 — quaternary:Quad-BR
-String g_custom_labels[NUM_SCREENS * 4];
+//   slots 4-7 — Hex / Octo value slots 5-8
+//   Navigation: slot = its NAV_* field (0-10)
+String g_custom_labels[NUM_SCREENS * LABEL_SLOTS];
 
 // Returns the custom label for a given screen/slot, or "" if none set.
 const char* get_custom_label(int screen_idx, int slot) {
-    int i = screen_idx * 4 + slot;
-    if (i < 0 || i >= NUM_SCREENS * 4) return "";
+    if (slot < 0 || slot >= LABEL_SLOTS) return "";
+    int i = screen_idx * LABEL_SLOTS + slot;
+    if (i < 0 || i >= NUM_SCREENS * LABEL_SLOTS) return "";
     return g_custom_labels[i].c_str();
 }
 
@@ -274,9 +283,9 @@ static void save_custom_labels_nvs() {
     if (!p.begin(LABELS_NAMESPACE, false)) return;
     for (int s = 0; s < NUM_SCREENS; ++s) {
         String v;
-        for (int slot = 0; slot < 4; ++slot) {
+        for (int slot = 0; slot < LABEL_SLOTS; ++slot) {
             if (slot) v += '\x1f';
-            v += g_custom_labels[s * 4 + slot];
+            v += g_custom_labels[s * LABEL_SLOTS + slot];
         }
         p.putString((String("s") + s).c_str(), v);
     }
@@ -290,10 +299,11 @@ static bool load_custom_labels_nvs() {
     for (int s = 0; s < NUM_SCREENS; ++s) {
         String v = p.getString((String("s") + s).c_str(), "");
         int start = 0;
-        for (int slot = 0; slot < 4; ++slot) {
+        // Older firmware saved 4 slots; the missing ones come back empty
+        for (int slot = 0; slot < LABEL_SLOTS; ++slot) {
             int end = v.indexOf('\x1f', start);
             if (end < 0) end = v.length();
-            g_custom_labels[s * 4 + slot] = start <= (int)v.length() ? v.substring(start, end) : String();
+            g_custom_labels[s * LABEL_SLOTS + slot] = start <= (int)v.length() ? v.substring(start, end) : String();
             start = end + 1;
         }
     }
@@ -417,9 +427,9 @@ static const int n2k_all_fields_count = sizeof(n2k_all_fields) / sizeof(n2k_all_
 // is not a recognised N2K enum (e.g. a raw SK path string), it pre-selects
 // "Custom path..." and pre-fills the text input.
 static void n2k_select(String& out, const String& formName, const char* currentVal) {
-    bool hasValue = currentVal && currentVal[0] != '\0';
-    N2kField cur = n2k_field_from_stored(String(currentVal));
-    bool isCustom = hasValue && (cur == N2K_NONE);  // not a recognised N2K enum
+    bool hasValue = currentVal && currentVal[0] != '\0' && strcmp(currentVal, "0") != 0;
+    // Not a recognised NMEA 2000 / 0183 field: a custom path
+    bool isCustom = hasValue && data_field_id_from_stored(String(currentVal)) == 0;
 
     // IDs for the three elements (formName is safe for HTML ids: only [A-Za-z0-9_])
     String hidId = formName + "_v";
@@ -461,6 +471,49 @@ static void n2k_select(String& out, const String& formName, const char* currentV
 // Overload for String-based current values (gauge signalk_paths[])
 static void n2k_select(String& out, const String& formName, const String& currentVal) {
     n2k_select(out, formName, currentVal.c_str());
+}
+
+// "Data Sources" block: a field dropdown for each input of a Wind, AIS,
+// Position, Anchor or Attitude screen (screen_sources.h). Saved by the
+// src_<s>_<k> loop in the save handler.
+static void sources_section(String& out, int s, int display_type) {
+    int count;
+    const SrcSlot* sl = screen_src_slots(display_type, &count);
+    if (!sl) return;
+    out += "<div class='icon-section' style='margin:8px 0;'><h5 style='margin:0 0 6px;'>Data Sources</h5>"
+           "<div style='display:flex;gap:4px 16px;flex-wrap:wrap;'>";
+    for (int k = 0; k < count; k++) {
+        esp_task_wdt_reset();
+        const char* cur = screen_configs[s].src_path[k];
+        out += "<div style='flex:1 1 45%;min-width:260px;margin-bottom:4px;'><label>";
+        out += sl[k].name; out += ": ";
+        n2k_select(out, "src_" + String(s) + "_" + String(k), cur[0] ? String(cur) : String((int)sl[k].def));
+        out += "</label></div>";
+    }
+    out += "</div></div>";
+}
+
+// "Display Label (override)" text box for label slot `slot` of screen s
+// (saved by the clabel_<s>_<slot> loop in the save handler)
+static void label_input(String& out, int s, int slot, const char* placeholder) {
+    out += "<div style='margin-bottom:4px;'><label>Display Label (override): <input type='text' name='clabel_";
+    out += s; out += "_"; out += slot; out += "' placeholder='"; out += placeholder; out += "' value='";
+    out += label_attr(g_custom_labels[s * LABEL_SLOTS + slot]);
+    out += "' style='width:35%;'></label></div>";
+}
+
+// "Decimals" dropdown for value slot `slot` of screen s (see value_decimals in
+// screen_config_c_api.h). Saved by the vdp_<s>_<slot> loop in the save handler.
+static void decimals_select(String& out, int s, int slot) {
+    int cur = screen_value_decimals(&screen_configs[s], slot);
+    out += "<label>Decimals: <select name='vdp_"; out += s; out += "_"; out += slot; out += "'>";
+    out += "<option value='0'"; if (cur < 0) out += " selected"; out += ">Auto</option>";
+    for (int d = 0; d <= VALUE_DECIMALS_MAX; d++) {
+        out += "<option value='"; out += d + 1; out += "'";
+        if (cur == d) out += " selected";
+        out += ">"; out += d; out += "</option>";
+    }
+    out += "</select></label>";
 }
 
 static void scan_sd_assets() {
@@ -786,19 +839,24 @@ void load_preferences() {
     // Load custom display labels from NVS. Displays set up before labels were
     // kept in NVS only have the SD copy, so fall back to that.
     if (!load_custom_labels_nvs()) {
-        const char *lblpath = "/config/screen_labels.txt";
+        // screen_labels12.txt: 12 lines per screen. Older firmware wrote
+        // screen_labels8.txt (8 per screen) and screen_labels.txt (4).
+        const char *lblpath = "/config/screen_labels12.txt";
+        int per_screen = LABEL_SLOTS;
+        if (!SD_MMC.exists(lblpath)) { lblpath = "/config/screen_labels8.txt"; per_screen = 8; }
+        if (!SD_MMC.exists(lblpath)) { lblpath = "/config/screen_labels.txt"; per_screen = 4; }
         if (SD_MMC.exists(lblpath)) {
             File lf = SD_MMC.open(lblpath, FILE_READ);
             if (lf) {
                 int idx = 0;
-                while (lf.available() && idx < NUM_SCREENS * 4) {
+                while (lf.available() && idx < NUM_SCREENS * per_screen) {
                     String line = lf.readStringUntil('\n');
                     line.trim();
-                    g_custom_labels[idx] = line;
+                    g_custom_labels[(idx / per_screen) * LABEL_SLOTS + idx % per_screen] = line;
                     idx++;
                 }
                 lf.close();
-                Serial.println("[SD LOAD] Loaded /config/screen_labels.txt");
+                Serial.printf("[SD LOAD] Loaded %s\n", lblpath);
             }
         }
     }
@@ -845,6 +903,26 @@ void load_preferences() {
         screen_configs[s].gauge_num_center_path[0] = '\0';
         screen_configs[s].gauge_num_center_font_size = 1;  // Medium (72pt)
         strncpy(screen_configs[s].gauge_num_center_font_color, "#FFFFFF", 7);
+        // Hex / Octo value slots 5-8 (configs from older firmware keep these)
+        for (int k = 0; k < MULTI_EXTRA_SLOTS; ++k) {
+            screen_configs[s].multi_font_size[k] = 0;  // Small (48pt)
+            strncpy(screen_configs[s].multi_font_color[k], "#FFFFFF", 7);
+        }
+        // Navigation screen fields
+        {
+            static const N2kField nav_def[NAV_FIELD_COUNT] = {
+                N2K_SOG, N2K_WATER_DEPTH, N2K_HEADING,
+                N2K_SPEED_WATER, N2K_COG, N2K_WIND_SPEED_APPARENT, N2K_SEA_TEMPERATURE,
+                // corners of the attitude indicator
+                N2K_WIND_ANGLE_APPARENT, N2K_WIND_SPEED_TRUE, N2K_RATE_OF_TURN, N2K_RUDDER_POSITION};
+            for (int k = 0; k < NAV_FIELD_COUNT; ++k) {
+                snprintf(nav_field_path(&screen_configs[s], k), 128, "%d", (int)nav_def[k]);
+                strncpy(nav_field_color(&screen_configs[s], k), "#FFFFFF", 7);
+            }
+            screen_configs[s].nav_range[0] = screen_configs[s].nav_range[1] = 0.0f;
+            snprintf(screen_configs[s].nav_att_path[0], sizeof(screen_configs[s].nav_att_path[0]), "%d", (int)N2K_PITCH);
+            snprintf(screen_configs[s].nav_att_path[1], sizeof(screen_configs[s].nav_att_path[1]), "%d", (int)N2K_ROLL);
+        }
     }
 
     // Try to load screen configs from NVS (PREF_NAMESPACE)
@@ -852,14 +930,17 @@ void load_preferences() {
     esp_err_t nvs_err = nvs_open(PREF_NAMESPACE, NVS_READONLY, &nvs_handle);
     const size_t CHUNK_SIZE = 128;
     if (nvs_err == ESP_OK) {
+        // In PSRAM: a ScreenConfig is several KB, too big for the stack
+        ScreenConfig* tmp = (ScreenConfig*)heap_caps_malloc(sizeof(ScreenConfig), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         for (int s = 0; s < NUM_SCREENS; ++s) {
             char key[32];
             snprintf(key, sizeof(key), "screen%d", s);
-            ScreenConfig tmp;
             size_t required = sizeof(ScreenConfig);
-            esp_err_t err = nvs_get_blob(nvs_handle, key, &tmp, &required);
-            if (err == ESP_OK && required == sizeof(ScreenConfig)) {
-                memcpy(&screen_configs[s], &tmp, sizeof(ScreenConfig));
+            esp_err_t err = tmp ? nvs_get_blob(nvs_handle, key, tmp, &required) : ESP_ERR_NO_MEM;
+            // Older firmware saved a shorter ScreenConfig (without the Hex/Octo
+            // or Navigation fields): take what's there, the rest keeps its defaults.
+            if (err == ESP_OK && screen_config_known_size(required)) {
+                memcpy(&screen_configs[s], tmp, required);
                 continue;
             }
             // try chunked parts
@@ -876,6 +957,7 @@ void load_preferences() {
             }
             if (got_parts) continue;
         }
+        free(tmp);
         nvs_close(nvs_handle);
     }
 
@@ -888,13 +970,19 @@ void load_preferences() {
         File f = SD_MMC.open("/config/screens.bin", FILE_READ);
         if (f) {
             size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
-            if (f.size() != total) {
+            // Older firmware wrote shorter records (no Hex/Octo or Navigation fields)
+            size_t rec = (f.size() % NUM_SCREENS == 0 && screen_config_known_size(f.size() / NUM_SCREENS))
+                         ? f.size() / NUM_SCREENS : sizeof(ScreenConfig);
+            if (f.size() != rec * NUM_SCREENS) {
                 Serial.printf("[SD LOAD] File size mismatch: got %u, expected %u, skipping batch read\n",
                               (unsigned)f.size(), (unsigned)total);
                 f.close();
             } else {
-                size_t got = f.read((uint8_t *)screen_configs, total);
+                size_t got = 0;
+                for (int s = 0; s < NUM_SCREENS; ++s)
+                    got += f.read((uint8_t *)&screen_configs[s], rec);
                 f.close();
+                total = rec * NUM_SCREENS;
                 Serial.printf("[SD LOAD] Read /config/screens.bin -> %u bytes (expected %u)\n", (unsigned)got, (unsigned)total);
                 if (got == total) {
                     for (int s = 0; s < NUM_SCREENS; ++s) {
@@ -986,6 +1074,32 @@ void load_preferences() {
 // Forward declaration — generates a single screen's config HTML fragment
 static void stream_screen_config(int s);
 
+// Display type names, by DisplayType value
+static const char* display_type_name(int t) {
+    static const char* const names[DISPLAY_TYPE_COUNT] = {
+        "Gauge", "Single Value", "Dual Value", "Quad Value", "Gauge + Value", "Graph",
+        "Compass", "Position", "AIS", "Attitude", "Anchor Alarm", "Wind",
+        "Hex Value", "Octo Value", "None", "Navigation"};
+    return (t >= 0 && t < DISPLAY_TYPE_COUNT) ? names[t] : "Unknown";
+}
+// Order of the Display Type dropdown: value screens together, None last
+static const uint8_t DISPLAY_TYPE_MENU[DISPLAY_TYPE_COUNT] = {
+    DISPLAY_TYPE_GAUGE, DISPLAY_TYPE_NUMBER, DISPLAY_TYPE_DUAL, DISPLAY_TYPE_QUAD,
+    DISPLAY_TYPE_HEX, DISPLAY_TYPE_OCTO, DISPLAY_TYPE_GAUGE_NUMBER, DISPLAY_TYPE_GRAPH,
+    DISPLAY_TYPE_COMPASS, DISPLAY_TYPE_POSITION, DISPLAY_TYPE_AIS, DISPLAY_TYPE_ATTITUDE,
+    DISPLAY_TYPE_NAV, DISPLAY_TYPE_ANCHOR, DISPLAY_TYPE_WIND, DISPLAY_TYPE_NONE};
+
+// Where value slot k sits on a Quad / Hex / Octo screen of `count` values
+static const char* multi_slot_place(int count, int k) {
+    static const char* const quad[4] = {"top left", "top right", "bottom left", "bottom right"};
+    static const char* const hex[6]  = {"top left", "top middle", "top right",
+                                        "bottom left", "bottom middle", "bottom right"};
+    static const char* const octo[8] = {"top, 1st from left", "top, 2nd", "top, 3rd", "top right",
+                                        "bottom, 1st from left", "bottom, 2nd", "bottom, 3rd", "bottom right"};
+    if (k < 0 || k >= count) return "";
+    return count == 4 ? quad[k] : count == 6 ? hex[k] : octo[k];
+}
+
 void handle_gauges_page() {
     // Lightweight shell page — per-screen config is loaded on demand via AJAX
     // from /gauges/screen?s=N.  This keeps peak HTML generation under ~4 KB,
@@ -1037,8 +1151,8 @@ void handle_gauges_page() {
     // ── HTML head + CSS ──────────────────────────────────────────────
     html += "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
     html += STYLE;
-    html += "<title>Gauge Calibration</title></head><body><div class='container'>";
-    html += "<h2>Gauge Calibration</h2>";
+    html += "<title>Gauge Setup</title></head><body><div class='container'>";
+    html += "<h2>Gauge Setup</h2>";
 
     // Test mode toggle — AJAX, no full page reload
     html += "<div style='margin-bottom:16px;text-align:center;'>";
@@ -1083,11 +1197,30 @@ void handle_gauges_page() {
     // Fragments now emit empty <select class="n2k-sel" data-val="..."> elements.
     // populateN2kSelects() fills them after each fragment is injected into the DOM,
     // eliminating 3-12 KB of repeated <option> markup from every fragment response.
+    // NMEA 2000 fields by PGN number (the first in the label's "[...]"), then
+    // NMEA 0183 fields by sentence, e.g. "Speed Over Ground (RMC)".
     html += "var N2K_OPTS_HTML='<option value=\"0\">-- None --</option>";
-    for (int i = 0; i < n2k_all_fields_count; ++i) {
-        N2kField f = n2k_all_fields[i];
-        html += "<option value=\""; html += (int)f; html += "\">";
-        html += n2k_field_label(f); html += "</option>";
+    {
+        auto pgn_of = [](N2kField f) -> long {
+            const char* l = n2k_field_label(f);
+            const char* b = strrchr(l, '[');
+            return b ? strtol(b + 1, nullptr, 10) : 0;
+        };
+        std::vector<N2kField> order(n2k_all_fields, n2k_all_fields + n2k_all_fields_count);
+        std::stable_sort(order.begin(), order.end(),
+                         [&](N2kField a, N2kField b) { return pgn_of(a) < pgn_of(b); });
+        html += "<optgroup label=\"NMEA 2000\">";
+        for (N2kField f : order) {
+            html += "<option value=\""; html += (int)f; html += "\">";
+            html += n2k_field_label(f); html += "</option>";
+        }
+        html += "</optgroup><optgroup label=\"NMEA 0183\">";
+        for (int i = 0; i < n0183_field_count(); ++i) {
+            const N0183FieldInfo* fi = n0183_field_at(i);
+            html += "<option value=\""; html += (int)fi->id; html += "\">";
+            html += fi->label; html += " ("; html += fi->sentence; html += ")</option>";
+        }
+        html += "</optgroup>";
     }
     html += "<option value=\"__custom__\">Custom path...</option>';\n";
 
@@ -1339,7 +1472,7 @@ void handle_gauges_screen() {
     int displayType = screen_configs[s].display_type;
     if (config_server.hasArg("type")) {
         int t = config_server.arg("type").toInt();
-        if (t >= 0 && t <= 11) displayType = t;
+        if (t >= 0 && t < DISPLAY_TYPE_COUNT) displayType = t;
     }
 
     Serial.printf("[GAUGES] fragment s=%d type=%d iRAM=%u\n", s, displayType,
@@ -1365,16 +1498,16 @@ void handle_gauges_screen() {
 
     // Display Type dropdown
     html += "<div style='margin-bottom:16px;'><label>Display Type: <select name='displaytype_" + String(s) + "' id='displaytype_" + String(s) + "' onchange='toggleGaugeConfig(" + String(s) + ")'>";
-    const char* dtNames[] = {"Gauge","Single Value","Dual Value","Quad Value","Gauge + Value","Graph","Compass","Position","AIS","Attitude","Anchor Alarm","Wind"};
-    for (int dt = 0; dt < 12; ++dt) {
+    for (int i = 0; i < DISPLAY_TYPE_COUNT; ++i) {
+        int dt = DISPLAY_TYPE_MENU[i];
         html += "<option value='" + String(dt) + "'";
         if (displayType == dt) html += " selected";
-        html += ">" + String(dtNames[dt]) + "</option>";
+        html += ">" + String(display_type_name(dt)) + "</option>";
     }
     html += "</select></label></div>";
 
-    // Background selection — not applicable for AIS/Attitude/Anchor
-    if (displayType < 8) {
+    // Background selection — not applicable for AIS/Attitude/Anchor/Wind/None
+    if (displayType < 8 || displayType == DISPLAY_TYPE_HEX || displayType == DISPLAY_TYPE_OCTO) {
     String savedBg = String(screen_configs[s].background_path);
     String savedBgNorm = savedBg; savedBgNorm.toLowerCase();
     savedBgNorm.replace("S://", "S:/");
@@ -1398,7 +1531,7 @@ void handle_gauges_screen() {
     html += ">Custom Color</option>";
     html += "</select></label></div>";
     flushHtml();
-    } // end if (displayType < 8) — background row
+    } // end background row
 
     bool isCustomColor = (String(screen_configs[s].background_path) == "Custom Color");
 
@@ -1406,14 +1539,15 @@ void handle_gauges_screen() {
     if (displayType == DISPLAY_TYPE_NUMBER) {
     html += "<h4>Single Value Settings</h4>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "number_path_" + String(s), screen_configs[s].number_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:8px;'><label>Display Label (override): "
             "<input type='text' name='clabel_" + String(s) + "_0' placeholder='e.g. Depth' value='";
-    html += label_attr(g_custom_labels[s * 4 + 0]);
+    html += label_attr(g_custom_labels[s * LABEL_SLOTS + 0]);
     html += "' style='width:40%;'></label> "
             "<small style='color:#888'>Leave blank to use default field name</small></div>";
+    html += "<div style='margin-bottom:8px;'>"; decimals_select(html, s, 0); html += "</div>";
     html += "<div id='number_bg_color_div_" + String(s) + "' style='margin-bottom:8px;display:" + String(isCustomColor ? "block" : "none") + ";'>";
     html += "<label>Background Color: <input name='number_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
     html += "<div style='margin-bottom:8px;'><label>Font Size: <select name='number_font_size_" + String(s) + "'>";
@@ -1440,16 +1574,19 @@ void handle_gauges_screen() {
     if (displayType == DISPLAY_TYPE_COMPASS) {
     html += "<h4>Compass Settings</h4>";
     html += "<div style='margin-bottom:8px;'><label>Background Color: <input name='compass_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
-    html += "<div style='margin-bottom:8px;'><em>Heading data from NMEA 2000 PGN 127250 (Vessel Heading)</em></div>";
-    // Hidden field so save handler always gets a value for compass heading
-    html += "<input type='hidden' name='compass_hdg_src_" + String(s) + "' value='" + String((int)N2K_HEADING) + "'>";
+    // Heading source (number_path); empty = PGN 127250 heading
+    html += "<div style='margin-bottom:8px;'><label>Heading: ";
+    n2k_select(html, "compass_hdg_src_" + String(s),
+               screen_configs[s].number_path[0] ? String(screen_configs[s].number_path) : String((int)N2K_HEADING));
+    html += "</label></div>";
+    label_input(html, s, 2, "HDG");
     // Compass extra data fields — use compass_bl_*/compass_br_* names to avoid
     // clashing with the identically-named inputs in the Quad config section.
     html += "<h4>Extra Data Fields</h4><div style='display:flex;gap:16px;flex-wrap:wrap;'>";
     // BL
     html += "<div style='flex:1;min-width:200px;'><h5>Bottom-Left</h5>";
     flushHtml();
-    html += "<div style='margin-bottom:4px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:4px;'><label>Data Field: ";
     n2k_select(html, "compass_bl_path_" + String(s), screen_configs[s].quad_bl_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:4px;'><label>Font Size: <select name='compass_bl_font_size_" + String(s) + "'>";
@@ -1457,11 +1594,13 @@ void handle_gauges_screen() {
     html += "<option value='1'" + String(screen_configs[s].quad_bl_font_size == 1 ? " selected" : "") + ">Medium (72pt)</option>";
     html += "<option value='2'" + String(screen_configs[s].quad_bl_font_size == 2 ? " selected" : "") + ">Large (96pt)</option>";
     html += "</select></label></div>";
-    html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='compass_bl_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].quad_bl_font_color[0] ? screen_configs[s].quad_bl_font_color : "#FFFFFF") + "'></label></div></div>";
+    html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='compass_bl_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].quad_bl_font_color[0] ? screen_configs[s].quad_bl_font_color : "#FFFFFF") + "'></label></div>";
+    label_input(html, s, 0, "e.g. SOG");
+    html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, 0); html += "</div></div>";
     // BR
     html += "<div style='flex:1;min-width:200px;'><h5>Bottom-Right</h5>";
     flushHtml();
-    html += "<div style='margin-bottom:4px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:4px;'><label>Data Field: ";
     n2k_select(html, "compass_br_path_" + String(s), screen_configs[s].quad_br_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:4px;'><label>Font Size: <select name='compass_br_font_size_" + String(s) + "'>";
@@ -1469,7 +1608,9 @@ void handle_gauges_screen() {
     html += "<option value='1'" + String(screen_configs[s].quad_br_font_size == 1 ? " selected" : "") + ">Medium (72pt)</option>";
     html += "<option value='2'" + String(screen_configs[s].quad_br_font_size == 2 ? " selected" : "") + ">Large (96pt)</option>";
     html += "</select></label></div>";
-    html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='compass_br_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].quad_br_font_color[0] ? screen_configs[s].quad_br_font_color : "#FFFFFF") + "'></label></div></div>";
+    html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='compass_br_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].quad_br_font_color[0] ? screen_configs[s].quad_br_font_color : "#FFFFFF") + "'></label></div>";
+    label_input(html, s, 1, "e.g. Depth");
+    html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, 1); html += "</div></div>";
     html += "</div></div>"; // end compass extra fields
     } // end displayType == DISPLAY_TYPE_COMPASS
     flushHtml();
@@ -1481,6 +1622,11 @@ void handle_gauges_screen() {
             "True wind, wind direction and drift (PGN 130577) are used when your network sends them, otherwise worked out from boat speed, heading and GPS (shown with a <em>calc</em> tag). "
             "Missing or out-of-date data shows --.</p>";
     html += "<div style='margin-bottom:8px;'><label>Background Color: <input name='wind_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
+    sources_section(html, s, DISPLAY_TYPE_WIND);
+    html += "<h5 style='margin:8px 0 4px;'>Top Labels</h5>";
+    label_input(html, s, 2, "AWS");
+    label_input(html, s, 3, "AWA");
+    label_input(html, s, 4, "TWA");
     html += "<h4>Bottom Fields</h4><div style='display:flex;gap:16px;flex-wrap:wrap;'>";
     {
         const char* posName[2] = {"bl", "br"};
@@ -1491,10 +1637,12 @@ void handle_gauges_screen() {
             String pre = "wind_" + String(posName[f]) + "_";
             html += "<div style='flex:1;min-width:200px;'><h5>" + String(title[f]) + "</h5>";
             flushHtml();
-            html += "<div style='margin-bottom:4px;'><label>NMEA 2000 Field: ";
+            html += "<div style='margin-bottom:4px;'><label>Data Field: ";
             n2k_select(html, pre + "path_" + String(s), paths[f]);
             html += "</label></div>";
-            html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='" + pre + "font_color_" + String(s) + "' type='color' value='" + String(cols[f][0] ? cols[f] : "#FFFFFF") + "'></label></div></div>";
+            html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='" + pre + "font_color_" + String(s) + "' type='color' value='" + String(cols[f][0] ? cols[f] : "#FFFFFF") + "'></label></div>";
+            label_input(html, s, f, f == 0 ? "e.g. TWS" : "e.g. TWD");
+            html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, f); html += "</div></div>";
         }
     }
     html += "</div>";
@@ -1509,13 +1657,14 @@ void handle_gauges_screen() {
     // Top
     html += "<h5>Top Display</h5>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "dual_top_path_" + String(s), screen_configs[s].dual_top_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:8px;'><label>Display Label (override): "
             "<input type='text' name='clabel_" + String(s) + "_0' placeholder='e.g. Speed' value='";
-    html += label_attr(g_custom_labels[s * 4 + 0]);
+    html += label_attr(g_custom_labels[s * LABEL_SLOTS + 0]);
     html += "' style='width:40%;'></label></div>";
+    html += "<div style='margin-bottom:8px;'>"; decimals_select(html, s, 0); html += "</div>";
     html += "<div style='margin-bottom:8px;'><label>Font Size: <select name='dual_top_font_size_" + String(s) + "'>";
     for (int fs = 0; fs < 5; fs++) {
         const char* fsNames[] = {"Small (48pt)","Medium (72pt)","Large (96pt)","X-Large (120pt)","XX-Large (144pt)"};
@@ -1539,13 +1688,14 @@ void handle_gauges_screen() {
     // Bottom
     html += "<h5>Bottom Display</h5>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "dual_bottom_path_" + String(s), screen_configs[s].dual_bottom_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:8px;'><label>Display Label (override): "
             "<input type='text' name='clabel_" + String(s) + "_1' placeholder='e.g. Depth' value='";
-    html += label_attr(g_custom_labels[s * 4 + 1]);
+    html += label_attr(g_custom_labels[s * LABEL_SLOTS + 1]);
     html += "' style='width:40%;'></label></div>";
+    html += "<div style='margin-bottom:8px;'>"; decimals_select(html, s, 1); html += "</div>";
     html += "<div style='margin-bottom:8px;'><label>Font Size: <select name='dual_bottom_font_size_" + String(s) + "'>";
     for (int fs = 0; fs < 5; fs++) {
         const char* fsNames[] = {"Small (48pt)","Medium (72pt)","Large (96pt)","X-Large (120pt)","XX-Large (144pt)"};
@@ -1568,49 +1718,59 @@ void handle_gauges_screen() {
     } // end displayType == DISPLAY_TYPE_DUAL
     flushHtml();
 
-    // ── Quad display config ──────────────────────────────────────────
-    if (displayType == DISPLAY_TYPE_QUAD) {
-    html += "<h4>Quad Value Settings</h4>";
-    html += "<div style='margin-bottom:8px;'><label>Background Color: <input name='quad_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
-    // Quad quadrant helper
-    auto addQuadrantHTML = [&](const char* name, const char* label, char* path, uint8_t size, char* color, int g_alm, int zl, int zh, int lslot) {
-        html += "<h5>" + String(label) + "</h5>";
+    // ── Quad / Hex / Octo value config ───────────────────────────────
+    if (multi_value_count(displayType) > 0) {
+    const int mvCount = multi_value_count(displayType);
+    ScreenConfig* mc = &screen_configs[s];
+    html += "<h4>" + String(display_type_name(displayType)) + " Settings</h4>";
+    html += "<p style='color:#888;margin:0 0 8px;'>" + String(mvCount) +
+            " values in two rows across the full width of the screen.</p>";
+    html += "<div style='margin-bottom:8px;'><label>Background Color: <input name='mv_bg_color_" + String(s) + "' type='color' value='" + String(mc->number_bg_color[0] ? mc->number_bg_color : "#000000") + "'></label></div>";
+    // Biggest font that suits the cell width (narrower cells on Hex / Octo)
+    static const char* const fsNames[] = {"Small (48pt)","Medium (72pt)","Large (96pt)","X-Large (120pt)","XX-Large (144pt)"};
+    const int fsMax = mvCount == 4 ? 4 : mvCount == 6 ? 3 : 2;
+    for (int k = 0; k < mvCount; ++k) {
+        String id = String(k) + "_" + String(s);
+        html += "<h5>Value " + String(k + 1) + " (" + String(multi_slot_place(mvCount, k)) + ")</h5>";
         flushHtml();
-        html += "<div style='margin-bottom:4px;'><label>NMEA 2000 Field: ";
-        n2k_select(html, "quad_" + String(name) + "_path_" + String(s), path);
+        html += "<div style='margin-bottom:4px;'><label>Data Field: ";
+        n2k_select(html, "mv_path_" + id, multi_slot_path(mc, k));
         html += "</label></div>";
         html += "<div style='margin-bottom:4px;'><label>Display Label (override): "
-                "<input type='text' name='clabel_" + String(s) + "_" + String(lslot) + "' placeholder='e.g. Speed' value='";
-        html += label_attr(g_custom_labels[s * 4 + lslot]);
+                "<input type='text' name='clabel_" + String(s) + "_" + String(k) + "' placeholder='e.g. Speed' value='";
+        html += label_attr(g_custom_labels[s * LABEL_SLOTS + k]);
         html += "' style='width:35%;'></label></div>";
-        html += "<div style='margin-bottom:4px;'><label>Font Size: <select name='quad_" + String(name) + "_font_size_" + String(s) + "'>";
-        for (int fs = 0; fs < 3; fs++) {
-            const char* n[] = {"Small (48pt)","Medium (72pt)","Large (96pt)"};
+        html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, k); html += "</div>";
+        uint8_t size = *multi_slot_font_size(mc, k);
+        if (size > fsMax) size = fsMax;
+        html += "<div style='margin-bottom:4px;'><label>Font Size: <select name='mv_font_size_" + id + "'>";
+        for (int fs = 0; fs <= fsMax; fs++) {
             html += "<option value='" + String(fs) + "'";
             if (size == fs) html += " selected";
-            html += ">" + String(n[fs]) + "</option>";
+            html += ">" + String(fsNames[fs]) + "</option>";
         }
         html += "</select></label></div>";
-        html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='quad_" + String(name) + "_font_color_" + String(s) + "' type='color' value='" + String(color[0] ? color : "#FFFFFF") + "'></label></div>";
+        const char* color = multi_slot_font_color(mc, k);
+        html += "<div style='margin-bottom:4px;'><label>Font Color: <input name='mv_font_color_" + id + "' type='color' value='" + String(color[0] ? color : "#FFFFFF") + "'></label></div>";
         html += "<div class='icon-section'><h5 style='margin:0 0 6px;'>Alarms</h5><div style='display:flex;gap:8px;flex-wrap:wrap;'>";
-        html += "<label>Low &lt; <input name='quad_" + String(name) + "_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].min[g_alm][zl]) + "' style='width:80px'></label> ";
-        html += "<label><input type='checkbox' name='quad_" + String(name) + "_low_buz_" + String(s) + "'";
-        if (screen_configs[s].buzzer[g_alm][zl]) html += " checked";
+        html += "<label>Low &lt; <input name='mv_low_thresh_" + id + "' type='number' step='any' value='" + String(multi_slot_low(mc, k)) + "' style='width:80px'></label> ";
+        html += "<label><input type='checkbox' name='mv_low_buz_" + id + "'";
+        if (multi_slot_low_buz(mc, k)) html += " checked";
         html += "> Enable</label> ";
-        html += "<label>High &gt; <input name='quad_" + String(name) + "_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[g_alm][zh]) + "' style='width:80px'></label> ";
-        html += "<label><input type='checkbox' name='quad_" + String(name) + "_high_buz_" + String(s) + "'";
-        if (screen_configs[s].buzzer[g_alm][zh]) html += " checked";
+        html += "<label>High &gt; <input name='mv_high_thresh_" + id + "' type='number' step='any' value='" + String(multi_slot_high(mc, k)) + "' style='width:80px'></label> ";
+        html += "<label><input type='checkbox' name='mv_high_buz_" + id + "'";
+        if (multi_slot_high_buz(mc, k)) html += " checked";
         html += "> Enable</label></div></div>";
-    };
-    addQuadrantHTML("tl", "Top-Left",     screen_configs[s].quad_tl_path, screen_configs[s].quad_tl_font_size, screen_configs[s].quad_tl_font_color, 0, 1, 2, 0);
+    }
     flushHtml();
-    addQuadrantHTML("tr", "Top-Right",    screen_configs[s].quad_tr_path, screen_configs[s].quad_tr_font_size, screen_configs[s].quad_tr_font_color, 0, 3, 4, 1);
-    flushHtml();
-    addQuadrantHTML("bl", "Bottom-Left",  screen_configs[s].quad_bl_path, screen_configs[s].quad_bl_font_size, screen_configs[s].quad_bl_font_color, 1, 1, 2, 2);
-    flushHtml();
-    addQuadrantHTML("br", "Bottom-Right", screen_configs[s].quad_br_path, screen_configs[s].quad_br_font_size, screen_configs[s].quad_br_font_color, 1, 3, 4, 3);
-    flushHtml();
-    } // end displayType == DISPLAY_TYPE_QUAD
+    } // end Quad / Hex / Octo
+
+    // ── None ─────────────────────────────────────────────────────────
+    if (displayType == DISPLAY_TYPE_NONE) {
+    html += "<p style='background:#fff3e0;color:#333;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px;'>"
+            "This screen is switched off: the display skips it when swiping and auto-scrolling. "
+            "Its other settings are kept for when you choose a display type again.</p>";
+    }
     flushHtml();
 
     // ── Gauge config ─────────────────────────────────────────────────
@@ -1628,7 +1788,7 @@ void handle_gauges_screen() {
         }
         html += "<b>" + String(g == 0 ? "Top Gauge" : "Bottom Gauge") + "</b>";
         flushHtml();
-        html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+        html += "<div style='margin-bottom:8px;'><label>Data Field: ";
         n2k_select(html, "skpath_" + String(s) + "_" + String(g), signalk_paths[idx]);
         html += "</label></div>";
         // Calibration points
@@ -1703,12 +1863,12 @@ void handle_gauges_screen() {
     if (displayType == DISPLAY_TYPE_GAUGE_NUMBER) {
     html += "<h4>Centre Value</h4>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "gauge_num_center_path_" + String(s), screen_configs[s].gauge_num_center_path);
     html += "</label></div>";
     html += "<div style='margin-bottom:8px;'><label>Display Label (override): "
             "<input type='text' name='clabel_" + String(s) + "_0' placeholder='e.g. RPM' value='";
-    html += label_attr(g_custom_labels[s * 4 + 0]);
+    html += label_attr(g_custom_labels[s * LABEL_SLOTS + 0]);
     html += "' style='width:40%;'></label></div>";
     html += "<div style='margin-bottom:8px;'><label>Font Size: <select name='gauge_num_center_font_size_" + String(s) + "'>";
     for (int fs = 0; fs < 5; fs++) {
@@ -1736,9 +1896,10 @@ void handle_gauges_screen() {
     if (displayType == DISPLAY_TYPE_GRAPH) {
     html += "<h4>Graph Display Settings</h4>";
     flushHtml();
-    html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field: ";
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
     n2k_select(html, "graph_path_1_" + String(s), screen_configs[s].number_path);
-    html += "</label></div>";
+    html += "</label> <small style='color:#888'>None: no line or labels; the graph uses the space</small></div>";
+    label_input(html, s, 0, "e.g. Boat Speed");
     html += "<div style='margin-bottom:8px;'><label>Chart Type: <select name='graph_chart_type_" + String(s) + "'>";
     const char* ctNames[] = {"Line Chart","Bar Chart","Scatter Plot"};
     for (int ct = 0; ct < 3; ct++) {
@@ -1761,6 +1922,7 @@ void handle_gauges_screen() {
     html += "<div style='margin-bottom:8px;'><label>NMEA 2000 Field 2: ";
     n2k_select(html, "graph_path_2_" + String(s), screen_configs[s].graph_path_2);
     html += "</label></div>";
+    label_input(html, s, 1, "e.g. Wind Speed");
     html += "<div style='margin-bottom:8px;'><label>Series 2 Color: <input name='graph_color_2_" + String(s) + "' type='color' value='" + String(screen_configs[s].graph_color_2[0] ? screen_configs[s].graph_color_2 : "#FF0000") + "'></label></div>";
     bool isCustomColorGraph = (String(screen_configs[s].background_path) == "Custom Color");
     html += "<div id='graph_bg_color_div_" + String(s) + "' style='margin-bottom:8px;display:" + String(isCustomColorGraph ? "block" : "none") + ";'>";
@@ -1785,6 +1947,11 @@ void handle_gauges_screen() {
     bool isCustomColorPos = (String(screen_configs[s].background_path) == "Custom Color");
     html += "<div id='pos_bg_color_div_" + String(s) + "' style='margin-bottom:8px;display:" + String(isCustomColorPos ? "block" : "none") + ";'>";
     html += "<label>Background Colour: <input name='pos_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#000000") + "'></label></div>";
+    html += "<h5 style='margin:8px 0 4px;'>Labels</h5>";
+    label_input(html, s, 2, "POSITION & TIME");
+    label_input(html, s, 0, "LAT");
+    label_input(html, s, 1, "LON");
+    sources_section(html, s, DISPLAY_TYPE_POSITION);
     } // end displayType == DISPLAY_TYPE_POSITION
     flushHtml();
 
@@ -1801,19 +1968,99 @@ void handle_gauges_screen() {
     html += "</select></label></div>";
     html += "<div style='margin-bottom:8px;'>";
     html += "<label>Background Colour: <input name='ais_bg_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].number_bg_color[0] ? screen_configs[s].number_bg_color : "#001020") + "'></label></div>";
+    html += "<h5 style='margin:8px 0 4px;'>Labels</h5>";
+    label_input(html, s, 0, "COG");
+    label_input(html, s, 1, "SOG");
+    sources_section(html, s, DISPLAY_TYPE_AIS);
     } // end displayType == DISPLAY_TYPE_AIS
     flushHtml();
 
     // ── Attitude Display config ───────────────────────────────────────
     if (displayType == DISPLAY_TYPE_ATTITUDE) {
     html += "<h4>Attitude Indicator Settings</h4>";
-    html += "<p style='color:#aaa;'>Uses NMEA 2000 PGN 127257 attitude data (heel/pitch sensor, autopilot, or MFD).</p>";
-    html += "<p style='color:#aaa;'><b>Set Level</b> &mdash; snaps the current reading as the zero reference. <b>Clear Level</b> &mdash; removes the offset and uses raw N2K data.</p>";
+    html += "<p style='color:#aaa;'>Pitch and roll from a heel/pitch sensor, autopilot or MFD (NMEA 2000 PGN 127257 unless chosen below).</p>";
+    html += "<p style='color:#aaa;'><b>Set Level</b> &mdash; snaps the current reading (from the saved sources) as the zero reference. <b>Clear Level</b> &mdash; removes the offset. The level is shared with the Navigation screen.</p>";
+    sources_section(html, s, DISPLAY_TYPE_ATTITUDE);
+    html += "<h5 style='margin:8px 0 4px;'>Labels</h5>";
+    label_input(html, s, 0, "Trim");
+    label_input(html, s, 1, "Heel");
+    label_input(html, s, 2, "ROT");
     html += "<div style='display:flex;gap:12px;margin-bottom:8px;'>";
-    html += "<button type='button' style='padding:8px 20px;font-size:16px;' onclick=\"fetch('/api/imu_calibrate',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Set Level</button>";
+    html += "<button type='button' style='padding:8px 20px;font-size:16px;' onclick=\"fetch('/api/imu_calibrate?s=" + String(s) + "',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Set Level</button>";
     html += "<button type='button' style='padding:8px 20px;font-size:16px;' onclick=\"fetch('/api/imu_clear',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Clear Level</button>";
     html += "</div>";
     } // end displayType == DISPLAY_TYPE_ATTITUDE
+
+    // ── Navigation config ─────────────────────────────────────────────
+    if (displayType == DISPLAY_TYPE_NAV) {
+    ScreenConfig* nc = &screen_configs[s];
+    html += "<h4>Navigation Settings</h4>";
+    html += "<p style='color:#888;font-size:0.9em;margin:0 0 8px'>An attitude indicator in the middle, "
+            "a moving tape down each side with a small readout above and below it, and a heading tape across the bottom. "
+            "Choose None for a part you don't want filled. Data more than 5 seconds old shows --.</p>";
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Attitude Indicator</h5>";
+    {
+        static const char* const attName[2] = {"Pitch", "Roll"};
+        for (int k = 0; k < 2; k++) {
+            flushHtml();
+            html += "<div style='margin-bottom:4px;'><label>" + String(attName[k]) + ": ";
+            n2k_select(html, "nav_att_path_" + String(k) + "_" + String(s), nc->nav_att_path[k]);
+            html += "</label></div>";
+        }
+    }
+    html += "<div style='display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;'>";
+    html += "<button type='button' style='padding:6px 16px;' onclick=\"fetch('/api/imu_calibrate?s=" + String(s) + "',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Set Level</button>";
+    html += "<button type='button' style='padding:6px 16px;' onclick=\"fetch('/api/imu_clear',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Clear Level</button>";
+    html += "<small style='color:#888;align-self:center;'>Set Level takes the current pitch and roll as level, from the saved sources; "
+            "so does the round button at the bottom right of the display. The level is shared with the Attitude screen.</small></div></div>";
+    // Laid out as on the screen: left and right columns, heading last
+    static const int navOrder[NAV_FIELD_COUNT] = {
+        NAV_LEFT_TOP, NAV_RIGHT_TOP, NAV_LEFT_TAPE, NAV_RIGHT_TAPE,
+        NAV_LEFT_BOTTOM, NAV_RIGHT_BOTTOM,
+        NAV_ADI_TL, NAV_ADI_TR, NAV_ADI_BL, NAV_ADI_BR, NAV_HEADING};
+    static const char* const navNames[NAV_FIELD_COUNT] = {
+        "Left Tape", "Right Tape", "Heading Tape (bottom)",
+        "Left, Above Tape", "Left, Below Tape", "Right, Above Tape", "Right, Below Tape",
+        "Attitude, Top Left (sky)", "Attitude, Top Right (sky)",
+        "Attitude, Bottom Left (ground)", "Attitude, Bottom Right (ground)"};
+    html += "<div style='display:flex;gap:12px;flex-wrap:wrap;'>";
+    for (int i = 0; i < NAV_FIELD_COUNT; i++) {
+        const int k = navOrder[i];
+        String id = String(k) + "_" + String(s);
+        html += "<div class='icon-section' style='flex:1 1 45%;min-width:260px;box-sizing:border-box;'><h5 style='margin:0 0 6px;'>" + String(navNames[k]) + "</h5>";
+        flushHtml();
+        html += "<div style='margin-bottom:4px;'><label>Data Field: ";
+        n2k_select(html, "nav_path_" + id, nav_field_path(nc, k));
+        html += "</label></div>";
+        if (k == NAV_HEADING)
+            html += "<div style='margin-bottom:4px;'><small style='color:#888'>An angle in degrees: heading, COG, bearing to waypoint&hellip;</small></div>";
+        html += "<div style='margin-bottom:4px;'><label>Display Label (override): "
+                "<input type='text' name='clabel_" + String(s) + "_" + String(k) + "' placeholder='e.g. SOG' value='";
+        html += label_attr(g_custom_labels[s * LABEL_SLOTS + k]);
+        html += "' style='width:35%;'></label></div>";
+        const char* ncol = nav_field_color(nc, k);
+        html += "<div style='margin-bottom:4px;'><label>Value Color: <input name='nav_color_" + id + "' type='color' value='" + String(ncol[0] ? ncol : "#FFFFFF") + "'></label></div>";
+        html += "<div style='margin-bottom:4px;'>"; decimals_select(html, s, k); html += "</div>";
+        if (k >= NAV_ADI_TL && k <= NAV_ADI_BR) {
+            uint8_t cs = nc->nav_corner_size[k - NAV_ADI_TL];
+            html += "<div style='margin-bottom:4px;'><label>Size: <select name='nav_csize_" + id + "'>";
+            static const char* const csNames[3] = {"Large", "Medium", "Small"};
+            for (int c = 0; c < 3; c++) {
+                html += "<option value='" + String(c) + "'";
+                if (cs == c) html += " selected";
+                html += ">" + String(csNames[c]) + "</option>";
+            }
+            html += "</select></label></div>";
+        }
+        if (k == NAV_LEFT_TAPE || k == NAV_RIGHT_TAPE) {
+            html += "<div style='margin-bottom:4px;'><label>Tape Range: <input name='nav_range_" + id + "' type='number' step='any' min='0' value='" + String(nc->nav_range[k]) + "' style='width:80px'></label> "
+                    "<small style='color:#888'>span of values shown down the tape; 0 = automatic</small></div>";
+        }
+        html += "</div>";
+    }
+    html += "</div>";
+    flushHtml();
+    } // end displayType == DISPLAY_TYPE_NAV
 
     // ── Anchor Alarm config ───────────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_ANCHOR) {
@@ -1822,28 +2069,12 @@ void handle_gauges_screen() {
     html += "<p style='color:#aaa;'>GPS position is required (NMEA 2000 PGN 129025/129029). Track history is stored in RAM and lost on reboot.</p>";
     // Depth source — stored in number_path (unused for anchor display type)
     {
-        const char* cur = screen_configs[s].number_path;
-        char buf50[50];
-        snprintf(buf50, sizeof(buf50), "%d", (int)N2K_WATER_DEPTH);
-        String wdVal  = String((int)N2K_WATER_DEPTH);
-        String bkVal  = String((int)N2K_DEPTH_BELOW_KEEL);
-        String offVal = String((int)N2K_DEPTH_OFFSET);
         html += "<div style='margin-bottom:8px;'><label>Depth display: ";
-        html += "<select name='number_path_" + String(s) + "' style='width:200px'>";
-        html += "<option value=''";
-        if (!cur[0]) html += " selected";
-        html += ">None</option>";
-        html += "<option value='" + wdVal + "'";
-        if (wdVal == String(cur)) html += " selected";
-        html += ">Water Depth</option>";
-        html += "<option value='" + bkVal + "'";
-        if (bkVal == String(cur)) html += " selected";
-        html += ">Depth Below Keel</option>";
-        html += "<option value='" + offVal + "'";
-        if (offVal == String(cur)) html += " selected";
-        html += ">Depth Offset</option>";
-        html += "</select></label></div>";
+        n2k_select(html, "number_path_" + String(s), screen_configs[s].number_path);
+        html += "</label></div>";
+        label_input(html, s, 0, "D");
     }
+    sources_section(html, s, DISPLAY_TYPE_ANCHOR);
     } // end displayType == DISPLAY_TYPE_ANCHOR
     flushHtml();
 
@@ -2010,22 +2241,6 @@ void handle_save_gauges() {
                         screen_configs[s].buzzer[1][2] = config_server.hasArg("dual_bot_high_buz_" + String(s)) ? 1 : 0;
                     }
 
-                    // Save quad display alarm thresholds — only for QUAD screens
-                    // TL=g0z1/2, TR=g0z3/4, BL=g1z1/2, BR=g1z3/4
-                    if (screen_configs[s].display_type == DISPLAY_TYPE_QUAD) {
-                        struct { const char* nm; int g, zl, zh; } qalms[4] = {
-                            {"tl",0,1,2},{"tr",0,3,4},{"bl",1,1,2},{"br",1,3,4}
-                        };
-                        for (int q = 0; q < 4; q++) {
-                            String lk = "quad_" + String(qalms[q].nm) + "_low_thresh_"  + String(s);
-                            String hk = "quad_" + String(qalms[q].nm) + "_high_thresh_" + String(s);
-                            if (config_server.hasArg(lk)) screen_configs[s].min[qalms[q].g][qalms[q].zl] = config_server.arg(lk).toFloat();
-                            screen_configs[s].buzzer[qalms[q].g][qalms[q].zl] = config_server.hasArg("quad_" + String(qalms[q].nm) + "_low_buz_"  + String(s)) ? 1 : 0;
-                            if (config_server.hasArg(hk)) screen_configs[s].max[qalms[q].g][qalms[q].zh] = config_server.arg(hk).toFloat();
-                            screen_configs[s].buzzer[qalms[q].g][qalms[q].zh] = config_server.hasArg("quad_" + String(qalms[q].nm) + "_high_buz_" + String(s)) ? 1 : 0;
-                        }
-                    }
-
                     // Save dual display background color — only for DUAL screens
                     String dualBgColorKey = "dual_bg_color_" + String(s);
                     if (screen_configs[s].display_type == DISPLAY_TYPE_DUAL && config_server.hasArg(dualBgColorKey)) {
@@ -2071,13 +2286,6 @@ void handle_save_gauges() {
                         screen_configs[s].dual_bottom_font_color[7] = '\0';
                     }
                     
-                    // Save quad display background color — only for QUAD screens
-                    String quadBgColorKey = "quad_bg_color_" + String(s);
-                    if (screen_configs[s].display_type == DISPLAY_TYPE_QUAD && config_server.hasArg(quadBgColorKey)) {
-                        strncpy(screen_configs[s].number_bg_color, config_server.arg(quadBgColorKey).c_str(), 7);
-                        screen_configs[s].number_bg_color[7] = '\0';
-                    }
-
                     // Save compass background color — only for COMPASS screens
                     String compassBgColorKey = "compass_bg_color_" + String(s);
                     if (screen_configs[s].display_type == DISPLAY_TYPE_COMPASS && config_server.hasArg(compassBgColorKey)) {
@@ -2117,37 +2325,105 @@ void handle_save_gauges() {
                         saveWindField("br", screen_configs[s].quad_br_path, screen_configs[s].quad_br_font_color);
                     }
 
-                    // Save quad display settings (TL, TR, BL, BR)
-                    auto saveQuadrant = [&](const char* name, char* path, uint8_t& size, char* color) {
-                        String pathKey = "quad_" + String(name) + "_path_" + String(s);
-                        if (config_server.hasArg(pathKey)) {
-                            strncpy(path, config_server.arg(pathKey).c_str(), 127);
-                            path[127] = '\0';
-                            Serial.printf("[SAVE] quad_%s_path_%d = '%s'\n", name, s, path);
-                        } else {
-                            Serial.printf("[SAVE] quad_%s_path_%d MISSING from POST\n", name, s);
+                    // Data sources (Wind, AIS, Position, Anchor, Attitude). The
+                    // default field is stored as "" so it keeps meaning "the default".
+                    {
+                        int count;
+                        const SrcSlot* sl = screen_src_slots(screen_configs[s].display_type, &count);
+                        for (int k = 0; sl && k < count; k++) {
+                            String key = "src_" + String(s) + "_" + String(k);
+                            if (!config_server.hasArg(key)) continue;
+                            String v = config_server.arg(key);
+                            v.trim();
+                            if (v == String((int)sl[k].def)) v = "";
+                            strncpy(screen_configs[s].src_path[k], v.c_str(), 127);
+                            screen_configs[s].src_path[k][127] = '\0';
                         }
-                        String sizeKey = "quad_" + String(name) + "_font_size_" + String(s);
-                        if (config_server.hasArg(sizeKey)) {
-                            size = config_server.arg(sizeKey).toInt();
-                        }
-                        String colorKey = "quad_" + String(name) + "_font_color_" + String(s);
-                        if (config_server.hasArg(colorKey)) {
-                            strncpy(color, config_server.arg(colorKey).c_str(), 7);
-                            color[7] = '\0';
-                        }
-                    };
-                    
-                    // Only apply quad form fields for actual Quad screens — the quad div
-                    // is hidden for Compass screens but its inputs still get POSTed,
-                    // which would overwrite the compass BL/BR settings.
-                    if (screen_configs[s].display_type == DISPLAY_TYPE_QUAD) {
-                        saveQuadrant("tl", screen_configs[s].quad_tl_path, screen_configs[s].quad_tl_font_size, screen_configs[s].quad_tl_font_color);
-                        saveQuadrant("tr", screen_configs[s].quad_tr_path, screen_configs[s].quad_tr_font_size, screen_configs[s].quad_tr_font_color);
-                        saveQuadrant("bl", screen_configs[s].quad_bl_path, screen_configs[s].quad_bl_font_size, screen_configs[s].quad_bl_font_color);
-                        saveQuadrant("br", screen_configs[s].quad_br_path, screen_configs[s].quad_br_font_size, screen_configs[s].quad_br_font_color);
                     }
-                    
+
+                    // Decimals per value slot (Single, Dual, Quad / Hex / Octo, Navigation)
+                    for (int slot = 0; slot < VALUE_SLOTS; slot++) {
+                        String key = "vdp_" + String(s) + "_" + String(slot);
+                        if (!config_server.hasArg(key)) continue;
+                        int v = config_server.arg(key).toInt();
+                        screen_set_value_decimals(&screen_configs[s], slot,
+                            (uint8_t)((v < 0 || v > VALUE_DECIMALS_MAX + 1) ? 0 : v));
+                    }
+
+                    // Save Navigation screen fields — only for Navigation screens
+                    if (screen_configs[s].display_type == DISPLAY_TYPE_NAV) {
+                        ScreenConfig* nc = &screen_configs[s];
+                        for (int k = 0; k < NAV_FIELD_COUNT; k++) {
+                            String id = String(k) + "_" + String(s);
+                            if (config_server.hasArg("nav_path_" + id)) {
+                                String v = config_server.arg("nav_path_" + id);
+                                v.trim();
+                                char* p = nav_field_path(nc, k);
+                                strncpy(p, v.c_str(), 127);
+                                p[127] = '\0';
+                            }
+                            if (config_server.hasArg("nav_color_" + id)) {
+                                char* c = nav_field_color(nc, k);
+                                strncpy(c, config_server.arg("nav_color_" + id).c_str(), 7);
+                                c[7] = '\0';
+                            }
+                            if (k < 2 && config_server.hasArg("nav_range_" + id)) {
+                                float r = config_server.arg("nav_range_" + id).toFloat();
+                                nc->nav_range[k] = (isnan(r) || r < 0) ? 0.0f : r;
+                            }
+                        }
+                        for (int k = NAV_ADI_TL; k <= NAV_ADI_BR; k++) {   // corner sizes
+                            String key = "nav_csize_" + String(k) + "_" + String(s);
+                            if (!config_server.hasArg(key)) continue;
+                            int v = config_server.arg(key).toInt();
+                            nc->nav_corner_size[k - NAV_ADI_TL] = (uint8_t)((v < 0 || v > 2) ? 0 : v);
+                        }
+                        for (int k = 0; k < 2; k++) {        // pitch, roll
+                            String key = "nav_att_path_" + String(k) + "_" + String(s);
+                            if (!config_server.hasArg(key)) continue;
+                            String v = config_server.arg(key);
+                            v.trim();
+                            strncpy(nc->nav_att_path[k], v.c_str(), 127);
+                            nc->nav_att_path[k][127] = '\0';
+                        }
+                    }
+
+                    // Save Quad / Hex / Octo values — only for those screens (the
+                    // Compass and Wind screens share the quad_bl/br fields)
+                    {
+                        int mvCount = multi_value_count(screen_configs[s].display_type);
+                        ScreenConfig* mc = &screen_configs[s];
+                        for (int k = 0; k < mvCount; k++) {
+                            String id = String(k) + "_" + String(s);
+                            if (config_server.hasArg("mv_path_" + id)) {
+                                char* path = multi_slot_path(mc, k);
+                                strncpy(path, config_server.arg("mv_path_" + id).c_str(), 127);
+                                path[127] = '\0';
+                            }
+                            if (config_server.hasArg("mv_font_size_" + id)) {
+                                int fs = config_server.arg("mv_font_size_" + id).toInt();
+                                *multi_slot_font_size(mc, k) = (uint8_t)(fs < 0 ? 0 : fs > 4 ? 4 : fs);
+                            }
+                            if (config_server.hasArg("mv_font_color_" + id)) {
+                                char* col = multi_slot_font_color(mc, k);
+                                strncpy(col, config_server.arg("mv_font_color_" + id).c_str(), 7);
+                                col[7] = '\0';
+                            }
+                            // Thresholds keep their value if the field wasn't sent;
+                            // an unticked box isn't sent, so it's read as off.
+                            float lo = config_server.hasArg("mv_low_thresh_" + id)
+                                     ? config_server.arg("mv_low_thresh_" + id).toFloat() : multi_slot_low(mc, k);
+                            float hi = config_server.hasArg("mv_high_thresh_" + id)
+                                     ? config_server.arg("mv_high_thresh_" + id).toFloat() : multi_slot_high(mc, k);
+                            multi_slot_set_alarms(mc, k, lo, config_server.hasArg("mv_low_buz_" + id),
+                                                  hi, config_server.hasArg("mv_high_buz_" + id));
+                        }
+                        if (mvCount > 0 && config_server.hasArg("mv_bg_color_" + String(s))) {
+                            strncpy(mc->number_bg_color, config_server.arg("mv_bg_color_" + String(s)).c_str(), 7);
+                            mc->number_bg_color[7] = '\0';
+                        }
+                    }
+
                     // Save gauge+number display settings
                     String gaugeNumCenterPathKey = "gauge_num_center_path_" + String(s);
                     if (config_server.hasArg(gaugeNumCenterPathKey)) {
@@ -2374,14 +2650,14 @@ void handle_save_gauges() {
         {
             bool labels_changed = false;
             for (int s = s_start; s < s_end; ++s) {
-                for (int slot = 0; slot < 4; ++slot) {
+                for (int slot = 0; slot < LABEL_SLOTS; ++slot) {
                     String key = "clabel_" + String(s) + "_" + String(slot);
                     if (config_server.hasArg(key)) {
                         String v = config_server.arg(key);
                         v.replace("\r", ""); v.replace("\n", ""); v.replace("\x1f", "");
                         v.trim();
-                        if (v != g_custom_labels[s * 4 + slot]) {
-                            g_custom_labels[s * 4 + slot] = v;
+                        if (v != g_custom_labels[s * LABEL_SLOTS + slot]) {
+                            g_custom_labels[s * LABEL_SLOTS + slot] = v;
                             labels_changed = true;
                         }
                     }
@@ -2451,11 +2727,11 @@ void handle_save_gauges() {
         if (sd_all_ok) {
             File lf = SD_MMC.open("/config/screen_labels.tmp", FILE_WRITE);
             if (lf) {
-                for (int i = 0; i < NUM_SCREENS * 4; ++i) lf.println(g_custom_labels[i]);
+                for (int i = 0; i < NUM_SCREENS * LABEL_SLOTS; ++i) lf.println(g_custom_labels[i]);
                 lf.flush(); lf.close();
-                SD_MMC.remove("/config/screen_labels.txt");
-                SD_MMC.rename("/config/screen_labels.tmp", "/config/screen_labels.txt");
-                Serial.println("[SD SAVE] Wrote /config/screen_labels.txt");
+                SD_MMC.remove("/config/screen_labels12.txt");
+                SD_MMC.rename("/config/screen_labels.tmp", "/config/screen_labels12.txt");
+                Serial.println("[SD SAVE] Wrote /config/screen_labels8.txt");
             }
         }
         } // end if (sd_available)
@@ -2533,10 +2809,10 @@ void handle_root() {
     html += "<div class='root-actions' style='margin-top:12px;'>";
     html += "<button class='tab-btn' onclick=\"location.href='/data'\">Data Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/network'\">Network Setup</button>";
-    html += "<button class='tab-btn' onclick=\"location.href='/gauges'\">Gauge Calibration</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/gauges'\">Gauge Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/needles'\">Needles</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/assets'\">Assets</button>";
-    html += "<button class='tab-btn' onclick=\"location.href='/device'\">Device Settings</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/device'\">Device Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/update'\">Firmware Update</button>";
     html += "</div>"; // root-actions
     html += "<div style='text-align:center;margin-top:18px;font-size:0.8em;color:#888;'>Firmware: " + String(FW_VERSION) + "</div>";
@@ -3002,9 +3278,9 @@ bool Touch_Present(void);  // Touch_GT911.cpp
 void handle_device_page() {
     String html = "<html><head>";
     html += STYLE;
-    html += "<title>Device Settings</title></head><body><div class='container'>";
+    html += "<title>Device Setup</title></head><body><div class='container'>";
     html += "<div class='tab-content'>";
-    html += "<h2>Device Settings</h2>";
+    html += "<h2>Device Setup</h2>";
     html += "<form method='POST' action='/save-device'>";
     // Buzzer mode + cooldown on one row
     html += "<div class='form-row'><label>Buzzer:</label><select name='buzzer_mode'>";
@@ -3194,11 +3470,8 @@ void handle_needles_page() {
     html += "<form method='POST' action='/save-needles'>";
     // Screen/gauge selectors. Changing either reloads the page so the fields
     // show that needle's settings (otherwise Save would copy the old values).
-    static const char* const dtNames[] = {"Gauge","Single Value","Dual Value","Quad Value","Gauge + Value","Graph","Compass","Position","AIS","Attitude","Anchor Alarm","Wind"};
-    const int dtCount = sizeof(dtNames) / sizeof(dtNames[0]);
     auto typeName = [&](int s) -> String {
-        int t = screen_configs[s].display_type;
-        return (t >= 0 && t < dtCount) ? String(dtNames[t]) : String("Unknown");
+        return String(display_type_name(screen_configs[s].display_type));
     };
     const char* reload = " onchange=\"location='/needles?screen='+this.form.screen.value+'&gauge='+this.form.gauge.value\"";
     html += "<div class='form-row'><label>Screen:</label><select name='screen'" + String(reload) + ">";
@@ -3418,6 +3691,37 @@ void setup_network() {
     config_server.on("/update", HTTP_GET,  handle_ota_page);
     config_server.on("/update", HTTP_POST, handle_ota_post, handle_ota_upload);
     config_server.on("/api/imu_calibrate", HTTP_POST, []() {
+        // ?s=N from a Navigation screen: level from that screen's pitch / roll sources
+        int s = config_server.hasArg("s") ? config_server.arg("s").toInt() : -1;
+        if (s >= 0 && s < NUM_SCREENS && screen_configs[s].display_type == DISPLAY_TYPE_NAV) {
+            float p, r;
+            if (!nav_read_attitude(s, &p, &r)) {
+                config_server.send(200, "text/plain", "No pitch or roll data from this screen's saved sources, so the level was not changed.");
+                return;
+            }
+            attitude_set_level(p, r);
+            config_server.send(200, "text/plain", "Level set: current pitch and roll saved as the zero reference.");
+            return;
+        }
+        // From an Attitude screen: its chosen pitch / roll sources
+        if (s >= 0 && s < NUM_SCREENS && screen_configs[s].display_type == DISPLAY_TYPE_ATTITUDE) {
+            float v[2] = {NAN, NAN};
+            for (int k = 0; k < 2; k++) {              // ATT_SRC_PITCH, ATT_SRC_ROLL
+                String p = screen_src_path(s, k);
+                if (!p.length()) continue;
+                float x = get_fresh_value_by_path(p, NAV_STALE_MS);
+                if (isnan(x)) continue;
+                String u = get_sensor_unit_by_path(p);
+                v[k] = convert_unit(x, u, p, u);       // rad → degrees
+            }
+            if (isnan(v[0]) && isnan(v[1])) {
+                config_server.send(200, "text/plain", "No pitch or roll data from this screen's saved sources, so the level was not changed.");
+                return;
+            }
+            attitude_set_level(v[0], v[1]);
+            config_server.send(200, "text/plain", "Level set: current pitch and roll saved as the zero reference.");
+            return;
+        }
         attitude_calibrate_level();
         config_server.send(200, "text/plain", "Level set — current N2K attitude saved as zero reference.");
     });
@@ -3485,10 +3789,10 @@ std::vector<String> get_signalk_paths_for_screen(int s) {
             add(screen_configs[s].dual_bottom_path);
             break;
         case DISPLAY_TYPE_QUAD:
-            add(screen_configs[s].quad_tl_path);
-            add(screen_configs[s].quad_tr_path);
-            add(screen_configs[s].quad_bl_path);
-            add(screen_configs[s].quad_br_path);
+        case DISPLAY_TYPE_HEX:
+        case DISPLAY_TYPE_OCTO:
+            for (int k = 0; k < multi_value_count(screen_configs[s].display_type); ++k)
+                add(multi_slot_path(&screen_configs[s], k));
             break;
         case DISPLAY_TYPE_GAUGE_NUMBER:
             add(screen_configs[s].gauge_num_center_path);
@@ -3505,6 +3809,12 @@ std::vector<String> get_signalk_paths_for_screen(int s) {
         case DISPLAY_TYPE_POSITION:
             add("navigation.position");
             add("navigation.datetime");
+            break;
+        case DISPLAY_TYPE_NAV:
+            for (int k = 0; k < NAV_FIELD_COUNT; ++k)
+                if (strcmp(nav_field_path(&screen_configs[s], k), "0") != 0) add(nav_field_path(&screen_configs[s], k));
+            for (int k = 0; k < 2; ++k)
+                if (strcmp(screen_configs[s].nav_att_path[k], "0") != 0) add(screen_configs[s].nav_att_path[k]);
             break;
         case DISPLAY_TYPE_AIS:
             add("navigation.position");
@@ -3555,33 +3865,30 @@ std::vector<String> get_all_signalk_paths() {
         }
     }
     
-    // Add quad display paths (TL, TR, BL, BR)
+    // Add Quad / Hex / Octo value paths
     for (int s = 0; s < NUM_SCREENS; s++) {
-        String tl_path = String(screen_configs[s].quad_tl_path);
-        if (tl_path.length() > 0 && unique_paths.find(tl_path) == unique_paths.end()) {
-            unique_paths.insert(tl_path);
-            all_paths.push_back(tl_path);
-        }
-        
-        String tr_path = String(screen_configs[s].quad_tr_path);
-        if (tr_path.length() > 0 && unique_paths.find(tr_path) == unique_paths.end()) {
-            unique_paths.insert(tr_path);
-            all_paths.push_back(tr_path);
-        }
-        
-        String bl_path = String(screen_configs[s].quad_bl_path);
-        if (bl_path.length() > 0 && unique_paths.find(bl_path) == unique_paths.end()) {
-            unique_paths.insert(bl_path);
-            all_paths.push_back(bl_path);
-        }
-        
-        String br_path = String(screen_configs[s].quad_br_path);
-        if (br_path.length() > 0 && unique_paths.find(br_path) == unique_paths.end()) {
-            unique_paths.insert(br_path);
-            all_paths.push_back(br_path);
+        int count = multi_value_count(screen_configs[s].display_type);
+        for (int k = 0; k < count; k++) {
+            String path = String(multi_slot_path(&screen_configs[s], k));
+            if (path.length() > 0 && unique_paths.find(path) == unique_paths.end()) {
+                unique_paths.insert(path);
+                all_paths.push_back(path);
+            }
         }
     }
     
+    // Add Navigation screen paths
+    for (int s = 0; s < NUM_SCREENS; s++) {
+        if (screen_configs[s].display_type != DISPLAY_TYPE_NAV) continue;
+        for (int k = 0; k < NAV_FIELD_COUNT; k++) {
+            String path = String(nav_field_path(&screen_configs[s], k));
+            if (path.length() > 0 && path != "0" && unique_paths.find(path) == unique_paths.end()) {
+                unique_paths.insert(path);
+                all_paths.push_back(path);
+            }
+        }
+    }
+
     // Add gauge+number display center paths
     for (int s = 0; s < NUM_SCREENS; s++) {
         String center_path = String(screen_configs[s].gauge_num_center_path);

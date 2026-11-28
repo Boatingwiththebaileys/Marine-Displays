@@ -23,6 +23,11 @@ void attitude_imu_read(float *pitch_deg, float *roll_deg, float *yaw_rate_dps);
 // Store the current N2K pitch/roll as the "level" reference offset.  Persisted to NVS.
 void attitude_calibrate_level(void);
 
+// The level reference offsets (degrees), shared by the Attitude and Navigation
+// screens. Set saves them to NVS.
+void attitude_get_level(float *pitch_deg, float *roll_deg);
+void attitude_set_level(float pitch_deg, float roll_deg);
+
 // Clear calibration offsets back to zero (returns to raw N2K data).  Persisted to NVS.
 void attitude_clear_calibration(void);
 

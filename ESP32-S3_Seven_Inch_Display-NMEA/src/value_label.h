@@ -8,8 +8,10 @@
 
 #include "lvgl.h"
 #include "ui.h"
+#include "unit_convert.h"   // format_display_value
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 // Largest first. The configured font is always one of these.
 static const lv_font_t* const VALUE_FONT_LADDER[] = {
@@ -73,4 +75,15 @@ static inline bool format_if_percent(char* buf, size_t n, float value, const cha
     if (!unit || strcmp(unit, "%") != 0) return false;
     snprintf(buf, n, "%.0f", value);
     return true;
+}
+
+// A value as shown on the value screens: "--" for no data; `decimals` places
+// if chosen in the settings (>= 0, see screen_value_decimals); otherwise whole
+// percentages, or the field's usual decimals (from its description).
+static inline void format_value_text(char* buf, size_t n, float value, const char* unit,
+                                     const char* description, int decimals) {
+    if (isnan(value))  { snprintf(buf, n, "--"); return; }
+    if (decimals >= 0) { snprintf(buf, n, "%.*f", decimals, value); return; }
+    if (format_if_percent(buf, n, value, unit)) return;
+    format_display_value(buf, n, value, description);
 }

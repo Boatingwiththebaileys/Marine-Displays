@@ -1,4 +1,5 @@
 #include "unit_convert.h"
+#include "nmea0183_fields.h"
 #include <math.h>
 
 UnitSystem unit_system = UNIT_NAUTICAL_METRIC;  // default: knots / °C / mbar
@@ -278,6 +279,8 @@ uint8_t get_display_decimals(const char* description) {
     if (!description || description[0] == '\0') return 1;
     for (const DecEntry* e = decimal_table; e->label; ++e)
         if (strcmp(description, e->label) == 0) return e->dp;
+    uint8_t dp;
+    if (n0183_decimals_for_label(description, &dp)) return dp;   // NMEA 0183 fields
     return 1;  // sensible default
 }
 

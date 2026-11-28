@@ -1,6 +1,7 @@
 #include "position_display.h"
 #include "ui.h"
 #include "screen_config_c_api.h"
+#include "network_setup.h"   // get_custom_label: LAT / LON / title overrides (slots 0-2)
 #include <Arduino.h>
 #include <math.h>
 #include <stdio.h>
@@ -25,12 +26,10 @@ static lv_color_t hex_to_lv_color(const char* hex, lv_color_t fallback) {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+// Laid out for the original 480x480 UI: drawn in the 480x480 area centred
+// on the 800 px screen (see ui_screen_body in ui.c).
 static lv_obj_t* screen_obj(int n) {
-    switch (n) {
-        case 0: return ui_Screen1; case 1: return ui_Screen2;
-        case 2: return ui_Screen3; case 3: return ui_Screen4;
-        case 4: return ui_Screen5; default: return NULL;
-    }
+    return ui_screen_body(n);
 }
 
 // 0 = DD  : "51.503250° N"
@@ -140,7 +139,7 @@ void position_display_create(int n) {
 
     // Title
     p_title[n] = lv_label_create(p_bg[n]);
-    lv_label_set_text(p_title[n], "POSITION & TIME");
+    { const char* l = get_custom_label(n, 2); lv_label_set_text(p_title[n], l[0] ? l : "POSITION & TIME"); }
     lv_obj_set_style_text_font(p_title[n], &inter_24, 0);
     lv_obj_set_style_text_color(p_title[n], col_divider, 0);
     lv_obj_align(p_title[n], LV_ALIGN_TOP_MID, 0, 12);
@@ -155,7 +154,7 @@ void position_display_create(int n) {
 
     // "LAT" small label
     p_lat_lbl[n] = lv_label_create(p_bg[n]);
-    lv_label_set_text(p_lat_lbl[n], "LAT");
+    { const char* l = get_custom_label(n, 0); lv_label_set_text(p_lat_lbl[n], l[0] ? l : "LAT"); }
     lv_obj_set_style_text_font(p_lat_lbl[n], &inter_24, 0);
     lv_obj_set_style_text_color(p_lat_lbl[n], col_latlon, 0);
     lv_obj_align(p_lat_lbl[n], LV_ALIGN_TOP_LEFT, 24, 60);
@@ -169,7 +168,7 @@ void position_display_create(int n) {
 
     // "LON" small label
     p_lon_lbl[n] = lv_label_create(p_bg[n]);
-    lv_label_set_text(p_lon_lbl[n], "LON");
+    { const char* l = get_custom_label(n, 1); lv_label_set_text(p_lon_lbl[n], l[0] ? l : "LON"); }
     lv_obj_set_style_text_font(p_lon_lbl[n], &inter_24, 0);
     lv_obj_set_style_text_color(p_lon_lbl[n], col_latlon, 0);
     lv_obj_align(p_lon_lbl[n], LV_ALIGN_TOP_LEFT, 24, 172);

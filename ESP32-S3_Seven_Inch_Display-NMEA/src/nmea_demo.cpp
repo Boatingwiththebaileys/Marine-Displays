@@ -42,7 +42,7 @@ namespace scenario {
     // Engines (twin diesels) and boat speed
     const float  IDLE_RPM         = 700.0f;
     const float  MAX_RPM          = 3400.0f;
-    const float  TOP_SPEED_KN     = 18.0f;     // speed through water at full throttle
+    const float  TOP_SPEED_KN     = 10.0f;     // speed through water at full throttle
     const float  MAX_FUEL_LPH     = 45.0f;     // per engine, at full throttle
     const float  START_ENGINE_HOURS = 1234.5f;
     const float  START_COOLANT_C  = 45.0f;     // engines start part-warm and warm up
@@ -916,6 +916,10 @@ static void nmea_vhw() {                                 // Speed through water 
 
 static void nmea_mtw() { out0183("YXMTW,%.1f,C", S.sea.value); }     // Water temperature
 
+static void nmea_xdr() {                                 // Transducers: pitch (bow up +) and roll (starboard down +)
+    out0183("IIXDR,A,%.1f,D,PITCH,A,%.1f,D,ROLL", S.pitch, S.roll);
+}
+
 // ═════════════════════════════════════════════════════════════════════════
 // 6. Schedules
 // ═════════════════════════════════════════════════════════════════════════
@@ -980,6 +984,7 @@ static Sched nmea0183_schedule[] = {
     {"VWR", scenario::RATE_0183_WIND_MS,    nmea_vwr, 0},
     {"VHW", scenario::RATE_0183_NORMAL_MS,  nmea_vhw, 0},
     {"MTW", scenario::RATE_0183_SLOW_MS,    nmea_mtw, 0},
+    {"XDR", scenario::RATE_0183_HEADING_MS, nmea_xdr, 0},
 };
 static const int NMEA0183_SCHED_COUNT = sizeof(nmea0183_schedule) / sizeof(nmea0183_schedule[0]);
 

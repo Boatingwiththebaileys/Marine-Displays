@@ -3,6 +3,7 @@
 #include "lvgl.h"
 #include <string.h>
 #include "esp_heap_caps.h"
+#include "ui.h"   // ui_round_width, ui_squash_rgb565
 
 /**
  * Custom decoder for raw RGB565 binary files
@@ -60,6 +61,35 @@ static const uint8_t* cache_store(const char* path, const uint8_t* data, size_t 
     return data;
 }
 
+// ── Round on the glass ───────────────────────────────────────────────────────
+// The panel's pixels are wider than tall, so square images (the 480x480 gauge
+// dials, icons) are squashed horizontally as they're loaded to keep round
+// things round (see UI_PX_ASPECT_X in ui.h). The cache keeps the squashed
+// copy, with the file's size (that's what the dimensions are worked out from).
+static uint32_t bin_dim(uint32_t file_size) {
+    uint32_t pixel_count = file_size / 2, d = 1;
+    while (d * d < pixel_count) d++;
+    return d;
+}
+static bool bin_square(uint32_t file_size) {
+    uint32_t d = bin_dim(file_size);
+    return d * d * 2 == file_size;
+}
+// Returns the squashed image (buf is freed), or buf if it isn't square or
+// there's no memory for the copy.
+static uint8_t* squash_bin(uint8_t* buf, uint32_t file_size) {
+    if (!bin_square(file_size)) return buf;
+    int d = (int)bin_dim(file_size), w = ui_round_width(d);
+    uint8_t* out = (uint8_t*)heap_caps_malloc((size_t)w * d * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!out) {
+        LV_LOG_WARN("rgb565: no memory to squash %dx%d image", d, d);
+        return buf;
+    }
+    ui_squash_rgb565((const uint16_t*)buf, d, d, (uint16_t*)out, w);
+    heap_caps_free(buf);
+    return out;
+}
+
 // Returns true if ptr is owned by the persistent cache (must NOT be freed).
 static bool cache_owns(const uint8_t* ptr) {
     for (int i = 0; i < s_img_cache_cnt; i++) {
@@ -96,15 +126,14 @@ static lv_res_t decoder_info(lv_img_decoder_t * decoder, const void * src, lv_im
             }
             // ─────────────────────────────────────────────────────────────
 
-            // Calculate dimensions (file is width*height*2 bytes)
-            uint32_t pixel_count = file_size / 2;
-            uint32_t dimension = 1;
-            while(dimension * dimension < pixel_count) dimension++;
-            
+            // Calculate dimensions (file is width*height*2 bytes, square)
+            uint32_t dimension = bin_dim(file_size);
+
             // It's a binary RGB565 file
             header->cf = LV_IMG_CF_TRUE_COLOR;  // RGB565 format
-            header->w = dimension;  // Width from file size
-            header->h = dimension;  // Height (width == height)
+            // Square images are drawn squashed (see squash_bin)
+            header->w = bin_square(file_size) ? ui_round_width(dimension) : dimension;
+            header->h = dimension;
             return LV_RES_OK;
         }
     }
@@ -178,6 +207,7 @@ static lv_res_t decoder_open(lv_img_decoder_t * decoder, lv_img_decoder_dsc_t * 
             LV_LOG_INFO("Loaded RGB565 binary: %s (%d bytes)", fn, file_size);
 
             // Store in persistent PSRAM cache so future opens skip SD entirely
+            buf = squash_bin(buf, file_size);
             dsc->img_data = cache_store(fn, buf, file_size);
             return LV_RES_OK;
         }
@@ -247,6 +277,6 @@ void rgb565_preload_file(const char* lv_path)
         return;
     }
 
-    cache_store(lv_path, buf, file_size);
+    cache_store(lv_path, squash_bin(buf, file_size), file_size);
     LV_LOG_INFO("rgb565 preloaded %s (%u bytes into PSRAM)", lv_path, (unsigned)file_size);
 }

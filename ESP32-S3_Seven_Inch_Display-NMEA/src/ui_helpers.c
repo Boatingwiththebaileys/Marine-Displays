@@ -408,7 +408,7 @@ void _ui_apply_icon_style(lv_obj_t *img, int screen, int gauge)
             break;
          case 1: // right
             lv_obj_set_align(img, LV_ALIGN_CENTER);
-            lv_obj_set_x(img, 70);
+            lv_obj_set_x(img, (lv_coord_t)(70 * UI_PX_ASPECT_X + 0.5f));   // the dial is squashed (see ui.h)
             lv_obj_set_y(img, 0);
             break;
          case 2: // bottom
@@ -418,7 +418,7 @@ void _ui_apply_icon_style(lv_obj_t *img, int screen, int gauge)
             break;
          case 3: // left
             lv_obj_set_align(img, LV_ALIGN_CENTER);
-            lv_obj_set_x(img, -70);
+            lv_obj_set_x(img, -(lv_coord_t)(70 * UI_PX_ASPECT_X + 0.5f));
             lv_obj_set_y(img, 0);
             break;
          default:

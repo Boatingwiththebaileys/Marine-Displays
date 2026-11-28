@@ -71,6 +71,9 @@ void  set_extended_sensor_value(const String& path, float value);  // any core: 
 // only if it arrived within max_age_ms (else NAN).
 uint32_t get_sensor_age_ms_by_path(const String& path);
 float get_fresh_value_by_path(const String& path, uint32_t max_age_ms);
+// millis() when the path last arrived; 0 if it never has. A screen can skip
+// re-reading a value that hasn't arrived again since it last looked.
+uint32_t get_sensor_rx_ms_by_path(const String& path);
 void  set_sensor_unit_by_path(const String& path, const String& unit);
 void  set_sensor_description_by_path(const String& path, const String& desc);
 String get_sensor_unit_by_path(const String& path);

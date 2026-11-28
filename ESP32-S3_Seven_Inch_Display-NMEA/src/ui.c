@@ -6,6 +6,8 @@
 #include "ui.h"
 #include "ui_helpers.h"
 #include "ui_Settings.h"
+#include "screen_config_c_api.h"
+#include "esp_heap_caps.h"
 
 // Forward declare needle update helper (defined in main.cpp)
 void update_needles_for_screen(int screen_num);
@@ -15,8 +17,8 @@ void update_needles_for_screen(int screen_num);
 // EVENTS
 lv_obj_t *ui____initial_actions0;
 
-// Screen tracking
-static int ui_current_screen = 1;  // 1-5 for Screen1 through Screen5
+// Centred 480x480 area of each screen (see ui_screen_body)
+static lv_obj_t* ui_screen_bodies[5] = {NULL};
 
 // IMAGES AND IMAGE SETS
 
@@ -46,7 +48,150 @@ ui_Screen4_screen_init();
 ui_Screen5_screen_init();
 ui_Settings_screen_init();
 ui____initial_actions0 = lv_obj_create(NULL);
-lv_disp_load_scr( ui_Screen1);
+lv_disp_load_scr(ui_screen_obj(ui_first_enabled_screen() - 1));
+}
+
+// ── Round on the glass ──────────────────────────────────────────────────
+// The panel's pixels are wider than tall (see UI_PX_ASPECT_X in ui.h), so
+// images are squashed horizontally to keep circles round.
+int ui_round_width(int w)
+{
+    int d = (int)(w * UI_PX_ASPECT_X + 0.5f);
+    return d < 1 ? 1 : d;
+}
+
+lv_coord_t ui_round_x(float x)
+{
+    const float c = UI_BODY_W / 2.0f;
+    float r = c + (x - c) * UI_PX_ASPECT_X;
+    return (lv_coord_t)(r < 0 ? r - 0.5f : r + 0.5f);
+}
+
+// Linear interpolation along each row, in 16.16 fixed point.
+void ui_squash_rgb565(const uint16_t* src, int src_w, int h, uint16_t* dst, int dst_w)
+{
+    const uint32_t step = ((uint32_t)src_w << 16) / (uint32_t)dst_w;
+    for (int y = 0; y < h; y++) {
+        const uint16_t* s = src + (size_t)y * src_w;
+        uint16_t* d = dst + (size_t)y * dst_w;
+        // centre of destination pixel x, in source pixels
+        int32_t pos = (int32_t)(step / 2) - (1 << 15);
+        for (int x = 0; x < dst_w; x++, pos += (int32_t)step) {
+            int32_t i = pos >> 16;
+            uint32_t f = (uint32_t)(pos & 0xFFFF) >> 11;          // 0..31
+            if (pos < 0) { i = 0; f = 0; }
+            if (i >= src_w - 1) { i = src_w - 1; f = 0; }
+            uint16_t a = s[i], b = s[i + (f ? 1 : 0)];
+            uint32_t r  = (((a >> 11) & 0x1F) * (32 - f) + ((b >> 11) & 0x1F) * f) >> 5;
+            uint32_t g  = (((a >> 5)  & 0x3F) * (32 - f) + ((b >> 5)  & 0x3F) * f) >> 5;
+            uint32_t bl = ((a & 0x1F) * (32 - f) + (b & 0x1F) * f) >> 5;
+            d[x] = (uint16_t)((r << 11) | (g << 5) | bl);
+        }
+    }
+}
+
+const lv_img_dsc_t* ui_img_default_round(void)
+{
+    static lv_img_dsc_t dsc;
+    static bool tried = false;
+    if (dsc.data) return &dsc;
+    if (tried) return &ui_img_default_png;
+    tried = true;
+    const lv_img_dsc_t* o = &ui_img_default_png;
+    if (o->header.cf != LV_IMG_CF_TRUE_COLOR || LV_COLOR_DEPTH != 16) return o;
+    int w = ui_round_width(o->header.w), h = o->header.h;
+    uint16_t* buf = (uint16_t*)heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return o;
+    ui_squash_rgb565((const uint16_t*)o->data, o->header.w, h, buf, w);
+    dsc.header = o->header;
+    dsc.header.w = w;
+    dsc.data_size = (uint32_t)w * h * 2;
+    dsc.data = (const uint8_t*)buf;
+    return &dsc;
+}
+
+// ── Screens and their 480x480 body ──────────────────────────────────────
+lv_obj_t* ui_screen_obj(int idx)
+{
+    switch (idx) {
+        case 0: return ui_Screen1;
+        case 1: return ui_Screen2;
+        case 2: return ui_Screen3;
+        case 3: return ui_Screen4;
+        case 4: return ui_Screen5;
+        default: return NULL;
+    }
+}
+
+lv_obj_t* ui_screen_body(int idx)
+{
+    return (idx >= 0 && idx < 5) ? ui_screen_bodies[idx] : NULL;
+}
+
+// A transparent 480x480 container centred on the screen. It isn't clickable,
+// so touches go through it to the screen's swipe overlay.
+lv_obj_t* ui_create_screen_body(lv_obj_t* scr, int idx)
+{
+    // Black either side of the body unless the display sets a colour
+    // (main.cpp sets each screen's background to match its display).
+    lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_t* b = lv_obj_create(scr);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, UI_BODY_W, UI_SCR_H);
+    lv_obj_center(b);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    if (idx >= 0 && idx < 5) ui_screen_bodies[idx] = b;
+    return b;
+}
+
+// ── Screens set to None ─────────────────────────────────────────────────
+bool ui_screen_enabled(int idx)
+{
+    if (idx < 0 || idx >= 5 || !screen_configs) return false;
+    return screen_configs[idx].display_type != DISPLAY_TYPE_NONE;
+}
+
+int ui_first_enabled_screen(void)
+{
+    for (int n = 1; n <= 5; n++) if (ui_screen_enabled(n - 1)) return n;
+    return 1;   // every screen is None: show screen 1 (it says so)
+}
+
+// The next screen shown after `from` (1-5) going in direction dir (+1/-1),
+// wrapping round; 0 if none is.
+static int step_screen(int from, int dir)
+{
+    for (int k = 1; k <= 5; k++) {
+        int n = (((from - 1 + dir * k) % 5) + 5) % 5 + 1;
+        if (ui_screen_enabled(n - 1)) return n;
+    }
+    return 0;
+}
+
+static void go_to_screen(int num, lv_scr_load_anim_t anim)
+{
+    lv_obj_t* target = ui_screen_obj(num - 1);
+    if (!target || target == lv_scr_act()) return;
+    // Invalidate all cached images before switching screens to prevent stale images
+    lv_img_cache_invalidate_src(NULL);
+    // Force full re-render of the incoming screen: objects created on inactive
+    // screens may have had their dirty flags consumed without actually being
+    // rendered, so we must re-mark the whole screen dirty before the animation.
+    lv_obj_invalidate(target);
+    lv_scr_load_anim(target, anim, anim == LV_SCR_LOAD_ANIM_NONE ? 200 : 300, 0, false);
+    // Needle updates are deferred to the main loop (runs every 100ms): calling
+    // update_needles_for_screen() here raced with the screen load animation.
+}
+
+void ui_leave_disabled_screen(void)
+{
+    lv_obj_t* act = lv_scr_act();
+    int cur = 0;
+    for (int i = 0; i < 5; i++) if (act == ui_screen_obj(i)) cur = i + 1;
+    if (cur == 0 || ui_screen_enabled(cur - 1)) return;   // Settings, or still shown
+    int n = step_screen(cur, +1);
+    if (n) go_to_screen(n, LV_SCR_LOAD_ANIM_MOVE_LEFT);
 }
 
 void ui_destroy( void )
@@ -69,74 +214,25 @@ int ui_get_current_screen(void)
     return 1; // Default to screen 1
 }
 
-// Navigate to next screen (swipe left)
+// Navigate to next screen (swipe left), skipping screens set to None
 void ui_next_screen(void)
 {
-    lv_obj_t* active = lv_scr_act();
-    lv_obj_t* next = NULL;
-    
-    if (active == ui_Screen1) next = ui_Screen2;
-    else if (active == ui_Screen2) next = ui_Screen3;
-    else if (active == ui_Screen3) next = ui_Screen4;
-    else if (active == ui_Screen4) next = ui_Screen5;
-    else if (active == ui_Screen5) next = ui_Screen1;
-    else next = ui_Screen1;
-    
-    if (next) {
-        // Invalidate all cached images before switching screens to prevent stale images
-        lv_img_cache_invalidate_src(NULL);
-        // Force full re-render of the incoming screen: objects created on inactive
-        // screens may have had their dirty flags consumed without actually being
-        // rendered, so we must re-mark the whole screen dirty before the animation.
-        lv_obj_invalidate(next);
-        lv_scr_load_anim(next, LV_SCR_LOAD_ANIM_MOVE_LEFT, 300, 0, false);
-        // Defer needle updates to the main loop (runs every 100ms)
-        // Calling update_needles_for_screen() here raced with LVGL screen
-        // load/animation and caused visual update issues. The periodic
-        // updater will apply the values once the new screen is active.
-    }
+    int n = step_screen(ui_get_current_screen(), +1);
+    if (n) go_to_screen(n, LV_SCR_LOAD_ANIM_MOVE_LEFT);
 }
 
-// Navigate to previous screen (swipe right)
+// Navigate to previous screen (swipe right), skipping screens set to None
 void ui_prev_screen(void)
 {
-    lv_obj_t* active = lv_scr_act();
-    lv_obj_t* prev = NULL;
-    
-    if (active == ui_Screen1) prev = ui_Screen5;
-    else if (active == ui_Screen2) prev = ui_Screen1;
-    else if (active == ui_Screen3) prev = ui_Screen2;
-    else if (active == ui_Screen4) prev = ui_Screen3;
-    else if (active == ui_Screen5) prev = ui_Screen4;
-    else prev = ui_Screen1;
-    
-    if (prev) {
-        // Invalidate all cached images before switching screens to prevent stale images
-        lv_img_cache_invalidate_src(NULL);
-        // Force full re-render of the incoming screen (same reason as ui_next_screen)
-        lv_obj_invalidate(prev);
-        lv_scr_load_anim(prev, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 300, 0, false);
-        // Defer needle updates to the main loop (runs every 100ms)
-        // Calling update_needles_for_screen() here raced with LVGL screen
-        // load/animation and caused visual update issues. The periodic
-        // updater will apply the values once the new screen is active.
-    }
+    int n = step_screen(ui_get_current_screen(), -1);
+    if (n) go_to_screen(n, LV_SCR_LOAD_ANIM_MOVE_RIGHT);
 }
 
-// Set the active screen directly (screen_num is 1-5)
+// Set the active screen directly (screen_num is 1-5). A screen set to None
+// isn't shown (the web page switches the display to the screen being edited).
 void ui_set_screen(int screen_num)
 {
-    lv_obj_t* target = NULL;
-    if (screen_num == 1) target = ui_Screen1;
-    else if (screen_num == 2) target = ui_Screen2;
-    else if (screen_num == 3) target = ui_Screen3;
-    else if (screen_num == 4) target = ui_Screen4;
-    else if (screen_num == 5) target = ui_Screen5;
-    else target = ui_Screen1;
-
-    if (target) {
-        lv_img_cache_invalidate_src(NULL);
-        lv_obj_invalidate(target);
-        lv_scr_load_anim(target, LV_SCR_LOAD_ANIM_NONE, 200, 0, false);
-    }
+    if (screen_num < 1 || screen_num > 5) screen_num = 1;
+    if (!ui_screen_enabled(screen_num - 1)) return;
+    go_to_screen(screen_num, LV_SCR_LOAD_ANIM_NONE);
 }

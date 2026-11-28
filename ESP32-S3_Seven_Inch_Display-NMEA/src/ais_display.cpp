@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
+#include "network_setup.h"   // get_custom_label: COG (slot 0) / SOG (slot 1) overrides
 #include <Arduino.h>
 #include <math.h>
 #include <HTTPClient.h>
@@ -122,7 +123,7 @@ static void canvas_circle(lv_obj_t* canvas, int cx, int cy, int radius, lv_color
     const int segments = 180;
     for (int s = 0; s < segments; s++) {
         float a = (360.0f * s / segments) * DEG_TO_RAD;
-        int px = cx + (int)(radius * cosf(a));
+        int px = cx + (int)(radius * cosf(a) * UI_PX_ASPECT_X);   // round on the glass (see ui.h)
         int py = cy + (int)(radius * sinf(a));
         if (px >= 0 && px < 480 && py >= 0 && py < 480)
             lv_canvas_set_px_color(canvas, px, py, col);
@@ -163,11 +164,12 @@ void ais_display_create(int n) {
     if (top_i[n]) lv_obj_add_flag(top_i[n], LV_OBJ_FLAG_HIDDEN);
     if (bot_i[n]) lv_obj_add_flag(bot_i[n], LV_OBJ_FLAG_HIDDEN);
 
-    // Background panel
+    // Background panel: the whole 800 px screen. The radar is round, so its
+    // 480x480 canvas sits in the middle; the info labels go in the corners.
     lv_color_t bg_col = parse_color(screen_configs[n].number_bg_color[0]
                                      ? screen_configs[n].number_bg_color : "#001020");
     a_bg[n] = lv_obj_create(scr);
-    lv_obj_set_size(a_bg[n], 480, 480);
+    lv_obj_set_size(a_bg[n], UI_SCR_W, UI_SCR_H);
     lv_obj_set_pos(a_bg[n], 0, 0);
     lv_obj_set_style_bg_color(a_bg[n], bg_col, 0);
     lv_obj_set_style_bg_opa(a_bg[n], LV_OPA_COVER, 0);
@@ -182,7 +184,7 @@ void ais_display_create(int n) {
     if (a_cbuf[n]) {
         a_canvas[n] = lv_canvas_create(a_bg[n]);
         lv_canvas_set_buffer(a_canvas[n], a_cbuf[n], 480, 480, LV_IMG_CF_TRUE_COLOR);
-        lv_obj_set_pos(a_canvas[n], 0, 0);
+        lv_obj_set_pos(a_canvas[n], UI_WIDE_DX / 2, 0);
         lv_obj_clear_flag(a_canvas[n], LV_OBJ_FLAG_CLICKABLE);
         lv_canvas_fill_bg(a_canvas[n], bg_col, LV_OPA_COVER);
     } else {
@@ -262,7 +264,8 @@ void ais_display_update(int n, float own_lat, float own_lon,
         if (i >= 0 && i < 480)
             lv_canvas_set_px_color(a_canvas[n], DISPLAY_CX, i, xhair_col);
     }
-    for (int i = DISPLAY_CX - PLOT_RADIUS; i <= DISPLAY_CX + PLOT_RADIUS; i++) {
+    const int xhair_hw = (int)(PLOT_RADIUS * UI_PX_ASPECT_X);
+    for (int i = DISPLAY_CX - xhair_hw; i <= DISPLAY_CX + xhair_hw; i++) {
         if (i >= 0 && i < 480)
             lv_canvas_set_px_color(a_canvas[n], i, DISPLAY_CY, xhair_col);
     }
@@ -271,7 +274,7 @@ void ais_display_update(int n, float own_lat, float own_lon,
     float ref_hdg = isnan(own_hdg) ? own_cog : own_hdg; // prefer heading, fall back to COG
     float north_angle = isnan(ref_hdg) ? 0.0f : -ref_hdg;
     float na_rad = north_angle * DEG_TO_RAD;
-    int nx = DISPLAY_CX + (int)((PLOT_RADIUS + 12) * sinf(na_rad));
+    int nx = DISPLAY_CX + (int)((PLOT_RADIUS + 12) * sinf(na_rad) * UI_PX_ASPECT_X);
     int ny = DISPLAY_CY - (int)((PLOT_RADIUS + 12) * cosf(na_rad));
     {
         lv_draw_label_dsc_t n_dsc;
@@ -287,7 +290,7 @@ void ais_display_update(int n, float own_lat, float own_lon,
     // ── Own ship (centre, pointing up in head-up mode) ───────────────────────
     lv_color_t own_col = lv_color_make(255, 255, 255);
     for (int dy = -OWN_SHIP_SIZE; dy <= OWN_SHIP_SIZE; dy++) {
-        int half_w = (OWN_SHIP_SIZE - abs(dy)) * 6 / 10;
+        int half_w = (int)((OWN_SHIP_SIZE - abs(dy)) * 0.6f * UI_PX_ASPECT_X + 0.5f);
         int py = DISPLAY_CY + dy;
         if (py < 0 || py >= 480) continue;
         for (int dx = -half_w; dx <= half_w; dx++) {
@@ -317,7 +320,7 @@ void ais_display_update(int n, float own_lat, float own_lon,
             float rel_brg = brg - ref_rot;
             float rel_rad = rel_brg * DEG_TO_RAD;
             float r_px = (dist_m / range_m) * PLOT_RADIUS;
-            int tx = DISPLAY_CX + (int)(r_px * sinf(rel_rad));
+            int tx = DISPLAY_CX + (int)(r_px * sinf(rel_rad) * UI_PX_ASPECT_X);
             int ty = DISPLAY_CY - (int)(r_px * cosf(rel_rad));
 
             // Target COG relative to screen (head-up)
@@ -326,13 +329,13 @@ void ais_display_update(int n, float own_lat, float own_lon,
 
             lv_color_t tgt_col = lv_color_make(0, 180, 255);
             // Bow
-            int bx = tx + (int)(TARGET_SIZE * sinf(ta));
+            int bx = tx + (int)(TARGET_SIZE * sinf(ta) * UI_PX_ASPECT_X);
             int by = ty - (int)(TARGET_SIZE * cosf(ta));
             // Port
-            int plx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta + 2.4f));
+            int plx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta + 2.4f) * UI_PX_ASPECT_X);
             int ply = ty - (int)(TARGET_SIZE * 0.5f * cosf(ta + 2.4f));
             // Starboard
-            int srx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta - 2.4f));
+            int srx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta - 2.4f) * UI_PX_ASPECT_X);
             int sry = ty - (int)(TARGET_SIZE * 0.5f * cosf(ta - 2.4f));
 
             canvas_line(a_canvas[n], bx, by, plx, ply, tgt_col);
@@ -365,16 +368,21 @@ void ais_display_update(int n, float own_lat, float own_lon,
         lv_label_set_text(a_range_lbl[n], buf);
     }
     if (a_sog_lbl[n]) {
-        char buf[24];
-        snprintf(buf, sizeof(buf), isnan(own_sog) ? "SOG ---" : "SOG %.1f kn", own_sog);
+        char buf[48];
+        const char* l = get_custom_label(n, 1);
+        if (!l[0]) l = "SOG";
+        if (isnan(own_sog)) snprintf(buf, sizeof(buf), "%s ---", l);
+        else snprintf(buf, sizeof(buf), "%s %.1f %s", l, own_sog, speed_unit_label());
         lv_label_set_text(a_sog_lbl[n], buf);
     }
     if (a_cog_lbl[n]) {
-        char buf[24];
+        char buf[48];
+        const char* l = get_custom_label(n, 0);
+        if (!l[0]) l = "COG";
         if (isnan(own_cog))
-            snprintf(buf, sizeof(buf), "COG ---");
+            snprintf(buf, sizeof(buf), "%s ---", l);
         else
-            snprintf(buf, sizeof(buf), "COG %03.0f\xc2\xb0", own_cog);
+            snprintf(buf, sizeof(buf), "%s %03d\xc2\xb0", l, (((int)lroundf(own_cog) % 360) + 360) % 360);
         lv_label_set_text(a_cog_lbl[n], buf);
     }
     if (a_tgt_lbl[n]) {

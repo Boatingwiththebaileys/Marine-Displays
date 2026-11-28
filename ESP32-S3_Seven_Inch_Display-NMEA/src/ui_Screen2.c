@@ -67,10 +67,12 @@ void ui_Screen2_screen_init(void)
 {
 ui_Screen2 = lv_obj_create(NULL);
 lv_obj_clear_flag( ui_Screen2, LV_OBJ_FLAG_SCROLLABLE );    /// Flags
+// Gauge objects go in the 480x480 area centred on the 800 px screen
+lv_obj_t* body = ui_create_screen_body(ui_Screen2, 1);
 
-    ui_RevFuel = lv_img_create(ui_Screen2);
+    ui_RevFuel = lv_img_create(body);
     if (screen_configs[1].background_path[0] != '\0') lv_img_set_src(ui_RevFuel, screen_configs[1].background_path);
-    else lv_img_set_src(ui_RevFuel, &ui_img_default_png); // Use embedded default background
+    else lv_img_set_src(ui_RevFuel, ui_img_default_round()); // embedded default dial, squashed to look round
 lv_obj_set_width( ui_RevFuel, LV_SIZE_CONTENT);  /// 669
 lv_obj_set_height( ui_RevFuel, LV_SIZE_CONTENT);   /// 669
 lv_obj_set_align( ui_RevFuel, LV_ALIGN_CENTER );
@@ -79,7 +81,7 @@ lv_obj_clear_flag( ui_RevFuel, LV_OBJ_FLAG_SCROLLABLE );    /// Flags
 
 
     // Top icon (dynamic)
-    ui_TopIcon2 = lv_img_create(ui_Screen2);
+    ui_TopIcon2 = lv_img_create(body);
     if (screen_configs[1].icon_paths[0][0] != '\0') {
         lv_img_set_src(ui_TopIcon2, screen_configs[1].icon_paths[0]);
         lv_obj_clear_flag(ui_TopIcon2, LV_OBJ_FLAG_HIDDEN);
@@ -97,7 +99,7 @@ lv_obj_clear_flag( ui_RevFuel, LV_OBJ_FLAG_SCROLLABLE );    /// Flags
     lv_img_set_zoom(ui_TopIcon2, 250);
 
     // Bottom icon (dynamic)
-    ui_BottomIcon2 = lv_img_create(ui_Screen2);
+    ui_BottomIcon2 = lv_img_create(body);
     if (screen_configs[1].icon_paths[1][0] != '\0') {
         lv_img_set_src(ui_BottomIcon2, screen_configs[1].icon_paths[1]);
         lv_obj_clear_flag(ui_BottomIcon2, LV_OBJ_FLAG_HIDDEN);
@@ -115,7 +117,7 @@ lv_obj_clear_flag( ui_RevFuel, LV_OBJ_FLAG_SCROLLABLE );    /// Flags
     lv_img_set_zoom(ui_BottomIcon2, 250);
 
 // Top needle (RPM) - red
-ui_Needle2 = lv_line_create(ui_Screen2);
+ui_Needle2 = lv_line_create(body);
 static lv_point_t needle2_points[] = {{240, 240}, {240, 240}};
 lv_line_set_points(ui_Needle2, needle2_points, 2);
 lv_obj_set_style_line_width(ui_Needle2, 10, 0); // width 10
@@ -123,7 +125,7 @@ lv_obj_set_style_line_color(ui_Needle2, lv_color_hex(0xFFFFFF), 0);
 lv_obj_set_style_line_rounded(ui_Needle2, false, 0); // flat ends
 
 // Bottom needle (Fuel) - green
-ui_Lower_Needle2 = lv_line_create(ui_Screen2);
+ui_Lower_Needle2 = lv_line_create(body);
 static lv_point_t lower_needle2_points[] = {{240, 240}, {240, 240}};
 lv_line_set_points(ui_Lower_Needle2, lower_needle2_points, 2);
 lv_obj_set_style_line_width(ui_Lower_Needle2, 8, 0); // width 8
@@ -132,7 +134,7 @@ lv_obj_set_style_line_rounded(ui_Lower_Needle2, false, 0); // flat ends
 
 // Create transparent touch overlay for swipe detection
 lv_obj_t * touch_overlay = lv_obj_create(ui_Screen2);
-lv_obj_set_size(touch_overlay, 480, 480);
+lv_obj_set_size(touch_overlay, LV_PCT(100), LV_PCT(100));  // whole screen
 lv_obj_set_align(touch_overlay, LV_ALIGN_CENTER);
 lv_obj_set_style_bg_opa(touch_overlay, 0, 0);
 lv_obj_set_style_border_opa(touch_overlay, 0, 0);

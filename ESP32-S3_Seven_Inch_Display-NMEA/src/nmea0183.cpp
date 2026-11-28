@@ -9,6 +9,7 @@
 #include <freertos/semphr.h>
 #include "esp_heap_caps.h"
 #include "nmea_demo.h"
+#include "nmea0183_fields.h"   // reads the values out of each sentence
 
 static const char* PREFS_NS = "nmea0183";
 
@@ -198,6 +199,8 @@ static void finish_line(const char* line, size_t len, bool had_garbage) {
         else { st_last_sentence_ms = now; note_type(line, len); }
     }
     log_add(kind, line, len);
+    // Values for the displays: from sentences with a good checksum, or none
+    if (kind == N0183_CK_OK || kind == N0183_CK_NONE) n0183_parse_sentence(line, len);
 }
 
 // ── Reader task (core 0, like the NMEA 2000 tasks) ──────────────────────
@@ -334,7 +337,7 @@ static void start_reader() {
              (unsigned long)settings.baud, settings.auto_reconnect ? ", reconnecting automatically" : "");
 
     task_run = true;
-    if (xTaskCreatePinnedToCore(reader_task, "NMEA0183", 4096, nullptr, 2, &task_handle, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCore(reader_task, "NMEA0183", 6144, nullptr, 2, &task_handle, 0) != pdPASS) {
         task_run = false;
         task_handle = nullptr;
         Serial1.end();

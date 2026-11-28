@@ -17,8 +17,9 @@ void compass_display_update(int screen_num, float heading_deg, int heading_true)
 
 // Update the bottom-left / bottom-right extra data fields.
 // value: NaN shows "---"; unit/description may be NULL or empty.
-void compass_display_update_bl(int screen_num, float value, const char* unit, const char* description);
-void compass_display_update_br(int screen_num, float value, const char* unit, const char* description);
+// Bottom-left / bottom-right fields: text already formatted ("--" = no data)
+void compass_display_update_bl(int screen_num, const char* text, const char* unit, const char* description);
+void compass_display_update_br(int screen_num, const char* text, const char* unit, const char* description);
 
 // Remove all LVGL objects owned by the compass display for the given screen.
 void compass_display_destroy(int screen_num);

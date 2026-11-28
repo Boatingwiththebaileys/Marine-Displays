@@ -24,7 +24,11 @@ bool test_mode = false;
 #include "needle_style.h"
 #include "number_display.h"
 #include "dual_number_display.h"
-#include "quad_number_display.h"
+#include "multi_value_display.h"
+#include "nav_display.h"
+#include "value_label.h"   // format_value_text
+#include "screen_sources.h"
+#include "nmea0183_fields.h"
 #include "gauge_number_display.h"
 #include "graph_display.h"
 #include "position_display.h"
@@ -93,9 +97,9 @@ static void needle_anim_cb(void * var, int32_t v) {
         NeedleStyle s = get_needle_style(screen, gauge);
         float rad = (v - 90) * PI / 180.0f;
         static lv_point_t points[2];
-        points[0].x = s.cx + (int16_t)(s.inner * cos(rad));
+        points[0].x = ui_round_x(s.cx + s.inner * cos(rad));   // onto the squashed dial (see ui.h)
         points[0].y = s.cy + (int16_t)(s.inner * sin(rad));
-        points[1].x = s.cx + (int16_t)(s.outer * cos(rad));
+        points[1].x = ui_round_x(s.cx + s.outer * cos(rad));
         points[1].y = s.cy + (int16_t)(s.outer * sin(rad));
         lv_line_set_points(needle, points, 2);
     }
@@ -116,9 +120,9 @@ static void lower_needle_anim_cb(void * var, int32_t v) {
         NeedleStyle s = get_needle_style(screen, gauge);
         float rad = (v - 90) * PI / 180.0f;
         static lv_point_t points[2];
-        points[0].x = s.cx + (int16_t)(s.inner * cos(rad));
+        points[0].x = ui_round_x(s.cx + s.inner * cos(rad));   // onto the squashed dial (see ui.h)
         points[0].y = s.cy + (int16_t)(s.inner * sin(rad));
-        points[1].x = s.cx + (int16_t)(s.outer * cos(rad));
+        points[1].x = ui_round_x(s.cx + s.outer * cos(rad));
         points[1].y = s.cy + (int16_t)(s.outer * sin(rad));
         lv_line_set_points(needle, points, 2);
     }
@@ -232,11 +236,59 @@ static String last_display_units[5] = {"", "", "", "", ""};
 static String last_display_descriptions[5] = {"", "", "", "", ""};
 
 
-// Text value for a path (e.g. the time), and the description to show with it
-// (a custom label wins). Text values have no units and no alarms.
+// Angle fields are shown with "°" in the value, and no separate unit:
+// directions (heading, course, bearing...) with at least 3 digits ("045°",
+// "045.3°"), other angles as "2.5°", rate of turn as "12°/min".
+// deg: the value after convert_unit (degrees; °/s for a rate). si_unit: the
+// field's unit before conversion. decimals: the setting, -1 = automatic.
+// False if the field isn't an angle.
+static bool angle_value_text(const String& path, const String& si_unit, float deg, int decimals,
+                             const char* desc, char* buf, size_t n) {
+    int kind = data_field_angle_kind(path, si_unit);
+    if (kind == DATA_ANGLE_NONE) return false;
+    if (isnan(deg)) { snprintf(buf, n, "--"); return true; }
+    if (kind == DATA_ANGLE_BEARING) {
+        int dp = decimals < 0 ? 0 : decimals;
+        float d = fmodf(deg, 360.0f);
+        if (d < 0) d += 360.0f;
+        if (d >= 360.0f - 0.5f * powf(10.0f, (float)-dp)) d = 0.0f;     // would round to 360
+        snprintf(buf, n, "%0*.*f\xC2\xB0", dp ? 4 + dp : 3, dp, d);
+    } else if (kind == DATA_ANGLE_RATE) {
+        snprintf(buf, n, "%.*f\xC2\xB0/min", decimals < 0 ? 0 : decimals, deg * 60.0f);
+    } else {
+        snprintf(buf, n, "%.*f\xC2\xB0", decimals < 0 ? get_display_decimals(desc) : decimals, deg);
+    }
+    return true;
+}
+
+// The SI unit a field's value is stored in (inferred from a custom path if
+// no metadata has arrived)
+static String field_si_unit(const String& path) {
+    String u = get_sensor_unit_by_path(path);
+    return u.length() ? u : infer_unit_from_path(path);
+}
+
+// Text value for a path (e.g. the time, or an angle with "°"), and the
+// description to show with it (a custom label wins). Text values have no
+// units and no alarms.
 static bool path_text(int screen_idx, int slot, const String& path, String& text, String& desc) {
     String tdesc;
     if (path.length() == 0) return false;
+    {   // Angles
+        String si = field_si_unit(path);
+        if (data_field_angle_kind(path, si) != DATA_ANGLE_NONE) {
+            float v = get_sensor_value_by_path(path);
+            String u = si;
+            if (!isnan(v)) v = convert_unit(v, u, path, u);
+            desc = get_sensor_description_by_path(path);
+            { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
+            char b[24];
+            angle_value_text(path, si, v, screen_value_decimals(&screen_configs[screen_idx], slot),
+                             desc.c_str(), b, sizeof(b));
+            text = b;
+            return true;
+        }
+    }
     if (wind_angle_text(path, text)) {        // e.g. "45° P", like the Wind screen
         desc = get_sensor_description_by_path(path);
         { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
@@ -246,6 +298,29 @@ static bool path_text(int screen_idx, int slot, const String& path, String& text
     desc = tdesc.length() ? tdesc : get_sensor_description_by_path(path);
     { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
     return true;
+}
+
+// A field's value as text, with its display unit and description (the label
+// override for `slot` wins). Angles: "045°" etc. and no unit. Other values:
+// the slot's decimals setting, else the field's usual. max_age_ms: older
+// data shows as "--"; 0 = the last value, however old. "" / "0" = None.
+static void field_display(int screen_idx, int slot, const String& path, uint32_t max_age_ms,
+                          char* buf, size_t n, String& unit, String& desc) {
+    unit = ""; desc = "";
+    if (path.length() == 0 || path == "0") { snprintf(buf, n, "--"); return; }
+    String txt, tdesc;
+    if (max_age_ms == 0 && path_text(screen_idx, slot, path, txt, tdesc)) {
+        snprintf(buf, n, "%s", txt.c_str()); desc = tdesc; return;
+    }
+    float v = max_age_ms ? get_fresh_value_by_path(path, max_age_ms) : get_sensor_value_by_path(path);
+    String si = field_si_unit(path);
+    unit = si;
+    if (!isnan(v)) v = convert_unit(v, unit, path, unit);
+    desc = get_sensor_description_by_path(path);
+    { const char* cl = get_custom_label(screen_idx, slot); if (cl[0]) desc = String(cl); }
+    int dp = screen_value_decimals(&screen_configs[screen_idx], slot);
+    if (angle_value_text(path, si, v, dp, desc.c_str(), buf, n)) { unit = ""; return; }
+    format_value_text(buf, n, v, unit.c_str(), desc.c_str(), dp);
 }
 
 // Reset tracking for number display (called when display is externally recreated)
@@ -532,102 +607,156 @@ static void update_dual_number_display_for_screen(int screen_num) {
     }
 }
 
-// Update quad number displays for the active screen using live Signal K sensor values
-static void update_quad_number_display_for_screen(int screen_num) {
+// Update a Quad / Hex / Octo value screen (screen_num 1-5) from live values
+static void update_multi_value_display_for_screen(int screen_num) {
     if (screen_num < 1 || screen_num > 5) return;
-    
     int screen_idx = screen_num - 1;  // Convert to 0-based index
-    
-    // Get the configured Signal K paths for all 4 quadrants
-    String tl_path = String(screen_configs[screen_idx].quad_tl_path);
-    String tr_path = String(screen_configs[screen_idx].quad_tr_path);
-    String bl_path = String(screen_configs[screen_idx].quad_bl_path);
-    String br_path = String(screen_configs[screen_idx].quad_br_path);
-    
-    // Note: Quad display creation now happens only in apply_all_screen_visuals() at boot
-    // This ensures displays are only created for screens configured as QUAD type
-    
-    // Helper lambda to get value and metadata for a path
-    auto get_path_data = [](const String& path, float& value, String& unit, String& description) {
-        if (path.length() == 0) {
-            value = NAN;
-            unit = "No Path";
-            description = "";
-            return false;
+    ScreenConfig* cfg = &screen_configs[screen_idx];
+    int count = multi_value_count(cfg->display_type);
+
+    float vals[MULTI_MAX_SLOTS];
+    for (int k = 0; k < count; k++) {
+        String path = String(multi_slot_path(cfg, k));
+        float value = NAN;
+        String unit, description;
+        if (path.length() > 0) {
+            value = get_sensor_value_by_path(path);
+            if (!isnan(value)) {
+                unit = get_sensor_unit_by_path(path);
+                description = get_sensor_description_by_path(path);
+                value = convert_unit(value, unit, path, unit);
+            }
         }
-        
-        // Get data directly by path
-        value = get_sensor_value_by_path(path);
-        unit = get_sensor_unit_by_path(path);
-        description = get_sensor_description_by_path(path);
-        
-        if (isnan(value)) {
-            unit = "";
-            description = "";
-            return false;
-        }
-        
-        value = convert_unit(value, unit, path, unit);
-        return true;
-    };
-    
-    // Get data for all quadrants
-    float tl_value, tr_value, bl_value, br_value;
-    String tl_unit, tr_unit, bl_unit, br_unit;
-    String tl_description, tr_description, bl_description, br_description;
-    
-    get_path_data(tl_path, tl_value, tl_unit, tl_description);
-    { const char* cl = get_custom_label(screen_idx, 0); if (cl[0]) tl_description = String(cl); }
-    get_path_data(tr_path, tr_value, tr_unit, tr_description);
-    { const char* cl = get_custom_label(screen_idx, 1); if (cl[0]) tr_description = String(cl); }
-    get_path_data(bl_path, bl_value, bl_unit, bl_description);
-    { const char* cl = get_custom_label(screen_idx, 2); if (cl[0]) bl_description = String(cl); }
-    get_path_data(br_path, br_value, br_unit, br_description);
-    { const char* cl = get_custom_label(screen_idx, 3); if (cl[0]) br_description = String(cl); }
-    
-    // Update all quadrants
-    {   // Text values (e.g. "motoring", the time) are shown as-is; missing numbers as "--"
-        const String* qpaths[4] = { &tl_path, &tr_path, &bl_path, &br_path };
+        vals[k] = value;
+        // Text values (e.g. "motoring", the time) are shown as-is; missing numbers as "--"
         String txt, tdesc;
-        for (int q = 0; q < 4; q++) {
-            if (path_text(screen_idx, q, *qpaths[q], txt, tdesc))
-                quad_number_display_update_text(screen_idx, q, txt.c_str(), "", tdesc.c_str());
-            else if (q == 0) quad_number_display_update_tl(screen_idx, tl_value, tl_unit.c_str(), tl_description.c_str());
-            else if (q == 1) quad_number_display_update_tr(screen_idx, tr_value, tr_unit.c_str(), tr_description.c_str());
-            else if (q == 2) quad_number_display_update_bl(screen_idx, bl_value, bl_unit.c_str(), bl_description.c_str());
-            else             quad_number_display_update_br(screen_idx, br_value, br_unit.c_str(), br_description.c_str());
+        if (path_text(screen_idx, k, path, txt, tdesc)) {
+            multi_value_display_update_text(screen_idx, k, txt.c_str(), "", tdesc.c_str());
+        } else {
+            const char* cl = get_custom_label(screen_idx, k);
+            if (cl[0]) description = String(cl);
+            multi_value_display_update(screen_idx, k, value, unit.c_str(), description.c_str());
         }
     }
 
-    // Buzzer alarm check for Quad display
-    // Slot mapping: TL=g0 z1(low)/z2(high), TR=g0 z3(low)/z4(high)
-    //               BL=g1 z1(low)/z2(high), BR=g1 z3(low)/z4(high)
+    // Buzzer alarms (thresholds: see multi_slot_low/high in screen_config_c_api.h)
     if (buzzer_mode != 0) {
         extern uint16_t buzzer_cooldown_sec;
         unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
         unsigned long now_buz = millis();
         bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        bool quad_fired = false;
-        auto check_quad = [&](float val, int g, int zl, int zh) {
-            if (quad_fired || isnan(val)) return;
-            bool la = (screen_configs[screen_idx].buzzer[g][zl] != 0);
-            bool ha = (screen_configs[screen_idx].buzzer[g][zh] != 0);
-            bool lf = la && (val < screen_configs[screen_idx].min[g][zl]);
-            bool hf = ha && (val > screen_configs[screen_idx].max[g][zh]);
-            if ((lf || hf) && (first_run_buzzer || cooldown_ok)) quad_fired = true;
-        };
-        check_quad(tl_value, 0, 1, 2);
-        check_quad(tr_value, 0, 3, 4);
-        check_quad(bl_value, 1, 1, 2);
-        check_quad(br_value, 1, 3, 4);
-        if (quad_fired) {
+        bool fired = false;
+        for (int k = 0; k < count && !fired; k++) {
+            if (isnan(vals[k])) continue;
+            bool lf = multi_slot_low_buz(cfg, k)  && vals[k] < multi_slot_low(cfg, k);
+            bool hf = multi_slot_high_buz(cfg, k) && vals[k] > multi_slot_high(cfg, k);
+            if ((lf || hf) && (first_run_buzzer || cooldown_ok)) fired = true;
+        }
+        if (fired) {
             if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                Serial.printf("[ALARM QUAD] screen=%d fired\n", screen_idx);
+                Serial.printf("[ALARM VALUES] screen=%d fired\n", screen_idx);
                 last_alarm_log_time = now_buz;
             }
             trigger_buzzer_alert();
             last_buzzer_time = now_buz;
             first_run_buzzer = false;
+        }
+    }
+}
+
+// Update a Navigation screen (0-based index) from live values. A value older
+// than NAV_STALE_MS (nav_display.h) shows as no data.
+//
+// Called every 100 ms, but a field is only read and redrawn when its data has
+// arrived again since the last call, or has just gone stale: one lookup per
+// field otherwise. (The display objects also skip changes too small to see.)
+static void update_nav_display_for_screen(int screen_idx) {
+    ScreenConfig* cfg = &screen_configs[screen_idx];
+
+    // When each field's data last arrived, as of the last update; slots
+    // NAV_FIELD_COUNT and +1 are pitch and roll
+    struct Seen { uint32_t build; uint32_t rx[NAV_FIELD_COUNT + 2]; bool fresh[NAV_FIELD_COUNT + 2]; };
+    static Seen seen[NUM_SCREENS];
+    Seen& sn = seen[screen_idx];
+    const uint32_t build = nav_display_build_id(screen_idx);
+    const bool force = sn.build != build;           // rebuilt: send everything
+    sn.build = build;
+    const uint32_t now = millis();
+    // True if path's data is new or has just gone stale (and records that)
+    auto changed = [&](int slot, const char* path) -> bool {
+        if (!path[0] || strcmp(path, "0") == 0) return force;
+        uint32_t rx = get_sensor_rx_ms_by_path(String(path));
+        // Signed: data can arrive (on core 0) after `now` was read
+        bool fresh = rx != 0 && (int32_t)(now - rx) <= (int32_t)NAV_STALE_MS;
+        if (!force && rx == sn.rx[slot] && fresh == sn.fresh[slot]) return false;
+        sn.rx[slot] = rx;
+        sn.fresh[slot] = fresh;
+        return true;
+    };
+
+    // Attitude: the screen's chosen pitch / roll sources, less the Set Level
+    // offsets (shared with the Attitude screen)
+    bool att_new = changed(NAV_FIELD_COUNT, cfg->nav_att_path[0]);
+    att_new = changed(NAV_FIELD_COUNT + 1, cfg->nav_att_path[1]) || att_new;
+    if (att_new) {
+        float pitch, roll, lvl_p, lvl_r;
+        int att_ok = nav_read_attitude(screen_idx, &pitch, &roll);
+        attitude_get_level(&lvl_p, &lvl_r);
+        nav_display_set_attitude(screen_idx, isnan(pitch) ? 0.0f : pitch - lvl_p,
+                                 isnan(roll) ? 0.0f : roll - lvl_r, att_ok);
+    }
+
+    for (int k = 0; k < NAV_FIELD_COUNT; k++) {
+        if (!changed(k, nav_field_path(cfg, k))) continue;
+        String path = String(nav_field_path(cfg, k));
+        path.trim();
+        if (path == "0") path = "";                 // "None" in the settings
+        float value = NAN;
+        String unit, desc, si;
+        if (path.length() > 0) {
+            value = get_fresh_value_by_path(path, NAV_STALE_MS);
+            si = field_si_unit(path);
+            unit = si;
+            desc = get_sensor_description_by_path(path);
+            if (!isnan(value)) value = convert_unit(value, unit, path, unit);
+            else convert_unit(0.0f, si, path, unit);         // the display unit, for the label row
+        }
+        const char* cl = get_custom_label(screen_idx, k);
+        if (cl[0]) desc = String(cl);
+        // Angles: "045°" etc., no separate unit
+        char abuf[24];
+        bool is_angle = path.length() > 0 &&
+            angle_value_text(path, si, value, screen_value_decimals(cfg, k), desc.c_str(), abuf, sizeof(abuf));
+        if (is_angle) unit = "";
+
+        switch (k) {
+            case NAV_LEFT_TAPE:
+            case NAV_RIGHT_TAPE: {
+                int side = (k == NAV_LEFT_TAPE) ? 0 : 1;
+                nav_display_set_tape(screen_idx, side, value, cfg->nav_range[side], unit.c_str(), desc.c_str(),
+                                     is_angle ? abuf : nullptr);
+                break;
+            }
+            case NAV_HEADING:
+                nav_display_set_heading(screen_idx, value, desc.c_str());
+                break;
+            default: {
+                if (is_angle) {
+                    nav_display_set_field(screen_idx, k, abuf, "", desc.c_str());
+                    break;
+                }
+                // Text values (e.g. the time) are shown as they are
+                String txt, tdesc;
+                if (path_text(screen_idx, k, path, txt, tdesc)) {
+                    nav_display_set_field(screen_idx, k, txt.c_str(), "", tdesc.c_str());
+                    break;
+                }
+                char buf[32];
+                format_value_text(buf, sizeof(buf), value, unit.c_str(), desc.c_str(),
+                                  screen_value_decimals(cfg, k));
+                nav_display_set_field(screen_idx, k, buf, unit.c_str(), desc.c_str());
+                break;
+            }
         }
     }
 }
@@ -676,9 +805,9 @@ static void update_gauge_number_display_for_screen(int screen_num) {
     { const char* cl = get_custom_label(screen_idx, 0); if (cl[0]) center_description = String(cl); }
     
     // Update center number display
-    {   // Text values (e.g. "motoring") are shown as-is; missing numbers as "--"
+    {   // Text values (e.g. "motoring", angles with °) are shown as-is; missing numbers as "--"
         String txt, tdesc;
-        if (get_sensor_text_by_path(center_path, txt, tdesc)) {
+        if (path_text(screen_idx, 0, center_path, txt, tdesc)) {
             tdesc = get_sensor_description_by_path(center_path);   // shown as an abbreviation here
             { const char* cl = get_custom_label(screen_idx, 0); if (cl[0]) tdesc = String(cl); }
             gauge_number_display_update_center_text(screen_idx, txt.c_str(), "", tdesc.c_str());
@@ -745,24 +874,32 @@ static void update_graph_display_for_screen(int screen_num) {
         return true;
     };
     
+    // "" or "0" = None: the series isn't drawn (graph_display.cpp)
+    if (graph_path == "0") graph_path = "";
+
     // Get graph data for first series
     float graph_value = 0.0f;
     String graph_unit = "";
     String graph_description = "";
     get_path_data(graph_path, graph_value, graph_unit, graph_description);
-    
+    { const char* cl = get_custom_label(screen_idx, 0); if (cl[0]) graph_description = String(cl); }
+    if (graph_path.length() == 0) graph_value = NAN;
+
     // Get graph data for second series (if configured)
     String graph_path_2 = String(screen_configs[screen_idx].graph_path_2);
+    if (graph_path_2 == "0") graph_path_2 = "";
     float graph_value_2 = NAN;
     String graph_unit_2 = "";
     String graph_description_2 = "";
     if (graph_path_2.length() > 0) {
         get_path_data(graph_path_2, graph_value_2, graph_unit_2, graph_description_2);
+        const char* cl = get_custom_label(screen_idx, 1);
+        if (cl[0]) graph_description_2 = String(cl);
     }
-    
+
     // Update graph display (adds new data point)
-    graph_display_update(screen_idx, 
-                        isnan(graph_value) ? 0.0f : graph_value, 
+    graph_display_update(screen_idx,
+                        graph_value,  
                         graph_unit.c_str(), 
                         graph_description.c_str(),
                         graph_value_2,  // Pass NAN if not configured
@@ -771,6 +908,36 @@ static void update_graph_display_for_screen(int screen_num) {
 }
 
 // Update both needles for the active screen using live Signal K sensor values
+// ── Data sources of the Wind, AIS, Position, Anchor and Attitude screens ──
+// (see screen_sources.h)
+
+// Slot k's value in SI units, angles in degrees (a field in radians is
+// converted). max_age_ms: NAN if older; 0 = the last value, however old.
+static float src_value(int s, int k, uint32_t max_age_ms, bool angle) {
+    String p = screen_src_path(s, k);
+    if (p.length() == 0) return NAN;                // None
+    float v = max_age_ms ? get_fresh_value_by_path(p, max_age_ms) : get_sensor_value_by_path(p);
+    if (angle && !isnan(v)) {
+        String u = get_sensor_unit_by_path(p);
+        if (u.length() == 0) u = infer_unit_from_path(p);
+        if (u == "rad") v *= 57.2957795f;
+    }
+    return v;
+}
+
+// Latitude / longitude: by default the boat position from PGN 129025 / 129029
+static float src_lat(int s, int k) { return screen_src_is_default(s, k) ? (float)g_nav_latitude  : src_value(s, k, 0, false); }
+static float src_lon(int s, int k) { return screen_src_is_default(s, k) ? (float)g_nav_longitude : src_value(s, k, 0, false); }
+
+// Whether slot k's heading is true (not magnetic)
+static int src_heading_true(int s, int k) {
+    String p = screen_src_path(s, k);
+    uint16_t id = data_field_id_from_stored(p);
+    if (id == N2K_HEADING) return g_n2k_heading_true;
+    if (id >= N0183_FIELD_FIRST) return n0183_is_true_heading(id) ? 1 : 0;
+    return p.indexOf("True") >= 0 ? 1 : 0;            // custom path
+}
+
 extern "C" void update_needles_for_screen(int screen_num) {
     // Index 1-5 correspond to Screen1..Screen5
     if (screen_num < 1 || screen_num > 5) return;
@@ -785,9 +952,14 @@ extern "C" void update_needles_for_screen(int screen_num) {
         // Dual display mode - show two numbers (top and bottom)
         update_dual_number_display_for_screen(screen_num);
         return;
-    } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_QUAD) {
-        // Quad display mode - show four numbers (TL, TR, BL, BR)
-        update_quad_number_display_for_screen(screen_num);
+    } else if (multi_value_count(screen_configs[screen_idx].display_type) > 0) {
+        // Quad / Hex / Octo: 4, 6 or 8 values
+        update_multi_value_display_for_screen(screen_num);
+        return;
+    } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_NONE) {
+        return;   // screen switched off
+    } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_NAV) {
+        update_nav_display_for_screen(screen_idx);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
         // Gauge+Number display mode - show gauge on top, number in center
@@ -799,8 +971,16 @@ extern "C" void update_needles_for_screen(int screen_num) {
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_POSITION) {
         // Position display mode - show lat/lon and UTC time from SignalK
+        // Time: the display's clock (PGN 126992 / 129029), or an NMEA 0183
+        // sentence's (RMC / ZDA)
+        char dt[32];
+        String tp = screen_src_path(screen_idx, POS_SRC_TIME);
+        uint16_t tid = data_field_id_from_stored(tp);
+        if (tp.length() == 0) dt[0] = '\0';
+        else if (n0183_is_time_field(tid, nullptr)) { if (!n0183_datetime(tid, dt, sizeof(dt))) dt[0] = '\0'; }
+        else { strncpy(dt, g_nav_datetime, sizeof(dt) - 1); dt[sizeof(dt) - 1] = '\0'; }
         position_display_update(screen_idx,
-            (float)g_nav_latitude, (float)g_nav_longitude, g_nav_datetime);
+            src_lat(screen_idx, POS_SRC_LAT), src_lon(screen_idx, POS_SRC_LON), dt);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_COMPASS) {
         // Compass display — heading from NMEA 2000 PGN 127250 (already in degrees)
@@ -811,72 +991,79 @@ extern "C" void update_needles_for_screen(int screen_num) {
             compass_display_update(screen_idx, hdg_deg, 0);
         }
         // BL / BR extra data fields
-        auto compass_get_field = [](const String& path, float& val, String& unit, String& desc) {
-            if (path.length() == 0) { val = NAN; unit = ""; desc = ""; return; }
-            val  = get_sensor_value_by_path(path);
-            unit = get_sensor_unit_by_path(path);
-            desc = get_sensor_description_by_path(path);
-            val = convert_unit(val, unit, path, unit);
-        };
-        String bl_path = String(screen_configs[screen_idx].quad_bl_path);
-        String br_path = String(screen_configs[screen_idx].quad_br_path);
-        float bl_val, br_val; String bl_unit, br_unit, bl_desc, br_desc;
-        compass_get_field(bl_path, bl_val, bl_unit, bl_desc);
-        compass_get_field(br_path, br_val, br_unit, br_desc);
-        compass_display_update_bl(screen_idx, bl_val, bl_unit.c_str(), bl_desc.c_str());
-        compass_display_update_br(screen_idx, br_val, br_unit.c_str(), br_desc.c_str());
+        // (label overrides: slot 0 bottom left, 1 bottom right)
+        const char* fpaths[2] = { screen_configs[screen_idx].quad_bl_path, screen_configs[screen_idx].quad_br_path };
+        for (int side = 0; side < 2; side++) {
+            char buf[32]; String unit, desc;
+            field_display(screen_idx, side, String(fpaths[side]), 0, buf, sizeof(buf), unit, desc);
+            if (side == 0) compass_display_update_bl(screen_idx, buf, unit.c_str(), desc.c_str());
+            else           compass_display_update_br(screen_idx, buf, unit.c_str(), desc.c_str());
+        }
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_WIND) {
         // Wind screen — NMEA 2000 angles already in degrees, speeds in m/s
-        auto fresh = [](N2kField f) { return get_fresh_value_by_path(String((int)f), WIND_STALE_MS); };
-        auto rad2deg = [](float r) { return isnan(r) ? NAN : r * (180.0f / (float)M_PI); };
+        // Each input from its chosen source (screen_sources.h); defaults are
+        // the NMEA 2000 fields. Angles in degrees, speeds in m/s.
+        const int si = screen_idx;
+        auto ang = [si](int k) { return src_value(si, k, WIND_STALE_MS, true); };
+        auto spd = [si](int k) { return src_value(si, k, WIND_STALE_MS, false); };
         WindInputs in;
-        in.awa_deg  = fresh(N2K_WIND_ANGLE_APPARENT);
-        in.aws_ms   = fresh(N2K_WIND_SPEED_APPARENT);
-        in.twa_deg  = fresh(N2K_WIND_ANGLE_TRUE);
-        in.tws_ms   = fresh(N2K_WIND_SPEED_TRUE);
-        in.twd_deg  = fresh(N2K_WIND_DIRECTION_TRUE);
-        in.hdg_deg  = fresh(N2K_HEADING);
-        in.hdg_true = g_n2k_heading_true;
-        float var   = fresh(N2K_MAGNETIC_VARIATION);              // PGN 127258, radians
-        if (isnan(var)) var = fresh(N2K_MAGNETIC_VARIATION_HDG);  // PGN 127250, radians
-        in.variation_deg = rad2deg(var);
-        in.stw_ms   = fresh(N2K_SPEED_WATER);
-        in.sog_ms   = fresh(N2K_SOG);
-        in.cog_deg  = fresh(N2K_COG);
-        in.set_deg  = fresh(N2K_CURRENT_SET);
-        in.drift_ms = fresh(N2K_CURRENT_DRIFT);
+        in.awa_deg  = ang(WIND_SRC_AWA);
+        in.aws_ms   = spd(WIND_SRC_AWS);
+        in.twa_deg  = ang(WIND_SRC_TWA);
+        in.tws_ms   = spd(WIND_SRC_TWS);
+        in.twd_deg  = ang(WIND_SRC_TWD);
+        in.hdg_deg  = ang(WIND_SRC_HDG);
+        in.hdg_true = src_heading_true(si, WIND_SRC_HDG);
+        in.variation_deg = ang(WIND_SRC_VAR);
+        if (isnan(in.variation_deg) && screen_src_is_default(si, WIND_SRC_VAR)) {
+            // PGN 127258 by default, else the variation sent with the heading (PGN 127250)
+            float var = get_fresh_value_by_path(String((int)N2K_MAGNETIC_VARIATION_HDG), WIND_STALE_MS);
+            in.variation_deg = isnan(var) ? NAN : var * 57.2957795f;   // radians
+        }
+        in.stw_ms   = spd(WIND_SRC_STW);
+        in.sog_ms   = spd(WIND_SRC_SOG);
+        in.cog_deg  = ang(WIND_SRC_COG);
+        in.set_deg  = ang(WIND_SRC_SET);
+        in.drift_ms = spd(WIND_SRC_DRIFT);
         wind_display_update(screen_idx, &in);
 
-        // Bottom fields: None = TWS / TWA, otherwise the chosen field
+        // Bottom fields: None = TWS / TWD, otherwise the chosen field
+        // (label overrides: slot 0 bottom left, 1 bottom right)
         const char* fpaths[2] = { screen_configs[screen_idx].quad_bl_path, screen_configs[screen_idx].quad_br_path };
         for (int side = 0; side < 2; side++) {
             String p = String(fpaths[side]);
-            if (p.length() == 0 || p == "0") { wind_display_update_field(screen_idx, side, 1, NAN, "", ""); continue; }
-            float v = get_fresh_value_by_path(p, WIND_STALE_MS);
-            String unit = get_sensor_unit_by_path(p);
-            String desc = get_sensor_description_by_path(p);
-            if (!isnan(v)) v = convert_unit(v, unit, p, unit);
-            wind_display_update_field(screen_idx, side, 0, v, unit.c_str(), desc.c_str());
+            if (p.length() == 0 || p == "0") {
+                wind_display_update_field(screen_idx, side, 1, nullptr, "", get_custom_label(screen_idx, side));
+                continue;
+            }
+            char buf[32]; String unit, desc;
+            field_display(screen_idx, side, p, WIND_STALE_MS, buf, sizeof(buf), unit, desc);
+            wind_display_update_field(screen_idx, side, 0, buf, unit.c_str(), desc.c_str());
         }
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_ATTITUDE) {
-        // Attitude display — pitch/roll/yaw from onboard IMU
-        float att_pitch, att_roll, att_yaw;
-        attitude_imu_read(&att_pitch, &att_roll, &att_yaw);
-        attitude_display_update(screen_idx, att_pitch, att_roll, att_yaw);
+        // Attitude display: pitch / roll (degrees, less the Set Level offsets)
+        // and rate of turn (°/s) from the screen's chosen sources
+        float att_pitch = src_value(screen_idx, ATT_SRC_PITCH, 0, true);
+        float att_roll  = src_value(screen_idx, ATT_SRC_ROLL, 0, true);
+        float att_rot   = src_value(screen_idx, ATT_SRC_ROT, 0, true);   // rad/s fields → °/s
+        float lvl_p, lvl_r;
+        attitude_get_level(&lvl_p, &lvl_r);
+        attitude_display_update(screen_idx, isnan(att_pitch) ? 0.0f : att_pitch - lvl_p,
+                                isnan(att_roll) ? 0.0f : att_roll - lvl_r, isnan(att_rot) ? 0.0f : att_rot);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_ANCHOR) {
-        // Anchor alarm — own-boat GPS position + COG/SOG
-        float own_cog_deg = get_sensor_value_by_path(String((int)N2K_COG));
-        float own_sog_ms  = get_sensor_value_by_path(String((int)N2K_SOG));
+        // Anchor alarm — own-boat GPS position + COG/SOG (chosen sources)
+        float own_cog_deg = src_value(screen_idx, OWN_SRC_COG, 0, true);
+        float own_sog_ms  = src_value(screen_idx, OWN_SRC_SOG, 0, false);
         // Depth source is stored in number_path as N2K field ID string (empty = none)
         float depth_m = NAN;
         if (screen_configs[screen_idx].number_path[0] != '\0') {
             depth_m = get_sensor_value_by_path(String(screen_configs[screen_idx].number_path));
         }
         anchor_display_update(screen_idx,
-            (float)g_nav_latitude, (float)g_nav_longitude,
+            src_lat(screen_idx, OWN_SRC_LAT), src_lon(screen_idx, OWN_SRC_LON),
             own_cog_deg, own_sog_ms, depth_m);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_AIS) {
@@ -887,14 +1074,13 @@ extern "C" void update_needles_for_screen(int screen_num) {
             uint16_t sk_port = get_signalk_server_port();
             ais_fetch_targets(sk_ip.c_str(), sk_port);
         }
-        // Own-boat nav data: COG/SOG/heading from sensor map
-        float own_cog_deg = get_sensor_value_by_path(String((int)N2K_COG));
-        float own_sog_ms  = get_sensor_value_by_path(String((int)N2K_SOG));
-        float own_hdg_deg = get_sensor_value_by_path(String((int)N2K_HEADING));
-        float own_cog = own_cog_deg;  // already degrees
+        // Own-boat nav data from the chosen sources
+        float own_cog_deg = src_value(screen_idx, OWN_SRC_COG, 0, true);
+        float own_sog_ms  = src_value(screen_idx, OWN_SRC_SOG, 0, false);
+        float own_hdg_deg = src_value(screen_idx, OWN_SRC_HDG, 0, true);
         float own_sog = isnan(own_sog_ms) ? NAN : convert_speed(own_sog_ms);
-        ais_display_update(screen_idx, (float)g_nav_latitude, (float)g_nav_longitude,
-                           own_cog, own_sog, own_hdg_deg);
+        ais_display_update(screen_idx, src_lat(screen_idx, OWN_SRC_LAT), src_lon(screen_idx, OWN_SRC_LON),
+                           own_cog_deg, own_sog, own_hdg_deg);
         return;
     }
     
@@ -1073,10 +1259,10 @@ void test_move_gauge(int screen, int gauge, int angle) {
     }
 }
 
-// ── Side bars ────────────────────────────────────────────────────────────
-// The panel is 800 px wide and the UI 480, so there's a bar either side that
-// LVGL never draws. Paint the bars the same colour as the screen's background
-// when it's a plain colour, tinted like the screen by the brightness overlay.
+// ── Screen backgrounds ───────────────────────────────────────────────────
+// LVGL draws the whole 800 px panel, and displays laid out for 480x480 sit in
+// the middle of it. Each screen gets its display's background colour, so the
+// areas either side of a 480 layout match it.
 static lv_color_t parse_hex_rgb(const char* s, lv_color_t def) {
     if (!s || s[0] != '#') return def;
     char* end = nullptr;
@@ -1095,6 +1281,8 @@ static lv_color_t screen_bar_color(int s) {
         case DISPLAY_TYPE_NUMBER:
         case DISPLAY_TYPE_DUAL:
         case DISPLAY_TYPE_QUAD:
+        case DISPLAY_TYPE_HEX:
+        case DISPLAY_TYPE_OCTO:
         case DISPLAY_TYPE_GRAPH:
         case DISPLAY_TYPE_POSITION:
             return custom ? parse_hex_rgb(c.number_bg_color, black) : black;
@@ -1108,24 +1296,19 @@ static lv_color_t screen_bar_color(int s) {
     }
 }
 
-// Called from loop(). Repaints only when the colour changes (screen swipe,
-// settings saved, brightness changed, Settings opened).
-static void update_side_bars() {
+// Called from loop(). Only touches a screen when its colour changes
+// (settings saved), as setting a style redraws the screen.
+static void update_screen_backgrounds() {
     static uint32_t last_check = 0;
-    static uint16_t painted = 0x0000;                     // LCD_Init() leaves them black
     uint32_t now = millis();
     if (now - last_check < 150) return;
     last_check = now;
-
-    lv_color_t col = lv_color_black();
-    if (lv_scr_act() != ui_Settings) {
-        int s = ui_get_current_screen() - 1;
-        if (s >= 0 && s < NUM_SCREENS) col = screen_bar_color(s);
-    }
-    col = brightness_overlay_blend(col);
-    if (col.full != painted) {
-        LCD_FillSideBars(col.full);
-        painted = col.full;
+    for (int s = 0; s < NUM_SCREENS; ++s) {
+        lv_obj_t* scr = ui_screen_obj(s);
+        if (!scr) continue;
+        lv_color_t col = screen_bar_color(s);
+        if (lv_obj_get_style_bg_color(scr, LV_PART_MAIN).full != col.full)
+            lv_obj_set_style_bg_color(scr, col, 0);
     }
 }
 
@@ -1737,19 +1920,17 @@ void loop() {
                                 }
                             }
                         }
-                        // Check quad display alarms: TL=g0z1/2, TR=g0z3/4, BL=g1z1/2, BR=g1z3/4
-                        if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_QUAD) {
-                            struct { const char* path; int g, zl, zh; } qd[4] = {
-                                { screen_configs[s].quad_tl_path, 0, 1, 2 },
-                                { screen_configs[s].quad_tr_path, 0, 3, 4 },
-                                { screen_configs[s].quad_bl_path, 1, 1, 2 },
-                                { screen_configs[s].quad_br_path, 1, 3, 4 },
-                            };
-                            for (int q = 0; q < 4 && !fired; q++) {
-                                float qv = get_sensor_value_by_path(String(qd[q].path));
+                        // Check Quad / Hex / Octo alarms (see multi_slot_low/high)
+                        if (!fired && multi_value_count(screen_configs[s].display_type) > 0) {
+                            ScreenConfig* mc = &screen_configs[s];
+                            int mcount = multi_value_count(mc->display_type);
+                            for (int q = 0; q < mcount && !fired; q++) {
+                                const char* qp = multi_slot_path(mc, q);
+                                if (!qp || !qp[0]) continue;
+                                float qv = get_sensor_value_by_path(String(qp));
                                 if (isnan(qv)) continue;
-                                bool lt = screen_configs[s].buzzer[qd[q].g][qd[q].zl] && (qv < screen_configs[s].min[qd[q].g][qd[q].zl]);
-                                bool ht = screen_configs[s].buzzer[qd[q].g][qd[q].zh] && (qv > screen_configs[s].max[qd[q].g][qd[q].zh]);
+                                bool lt = multi_slot_low_buz(mc, q)  && (qv < multi_slot_low(mc, q));
+                                bool ht = multi_slot_high_buz(mc, q) && (qv > multi_slot_high(mc, q));
                                 if (lt || ht) {
                                     trigger_buzzer_alert(); last_buzzer_time = now;
                                     first_run_buzzer = false; fired = true;
@@ -1798,6 +1979,8 @@ void loop() {
             g_screens_need_apply[active] = false;
             apply_screen_visuals_for_one(active);
         }
+        // If the screen on show was just set to None, move on to one that's shown
+        ui_leave_disabled_screen();
         Serial.println("[LOOP] deferred apply complete");
         Serial.flush();
         // Don't resume WS here — the user is likely still editing the config
@@ -1813,7 +1996,7 @@ void loop() {
         Lvgl_SetRotate180(display_rotate_180);
     }
 
-    update_side_bars();
+    update_screen_backgrounds();
 
     Lvgl_Loop();
     if (g_full_brightness_request) {

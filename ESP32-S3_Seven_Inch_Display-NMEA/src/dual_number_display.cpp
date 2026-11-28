@@ -19,15 +19,10 @@ static lv_obj_t* dual_bg_panels[NUM_SCREENS] = {nullptr};
 static lv_obj_t* dual_containers[NUM_SCREENS] = {nullptr};
 
 // Get the screen object for a given screen number (0-4)
+// Laid out for the original 480x480 UI: drawn in the 480x480 area centred
+// on the 800 px screen (see ui_screen_body in ui.c).
 static lv_obj_t* get_screen_obj(int screen_num) {
-    switch(screen_num) {
-        case 0: return ui_Screen1;
-        case 1: return ui_Screen2;
-        case 2: return ui_Screen3;
-        case 3: return ui_Screen4;
-        case 4: return ui_Screen5;
-        default: return nullptr;
-    }
+    return ui_screen_body(screen_num);
 }
 
 // Previous values for change detection
@@ -227,9 +222,8 @@ static void dual_apply(int screen_num, int half, const char* text, bool is_text,
 
 static void dual_update_number(int screen_num, int half, float value, const char* unit, const char* description) {
     char text[64];
-    if (isnan(value)) strcpy(text, "--");     // no data
-    else if (format_if_percent(text, sizeof(text), value, unit)) {}
-    else              format_display_value(text, sizeof(text), value, description);
+    format_value_text(text, sizeof(text), value, unit, description,
+                      screen_value_decimals(&screen_configs[screen_num], half));   // slot 0 top, 1 bottom
     dual_apply(screen_num, half, text, false, unit, description);
 }
 

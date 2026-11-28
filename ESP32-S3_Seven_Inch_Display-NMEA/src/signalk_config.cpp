@@ -1,4 +1,5 @@
 #include "nmea2000_config.h"
+#include "nmea0183_fields.h"
 #include "signalk_config.h"
 #include "network_setup.h"
 #include "screen_config_c_api.h"
@@ -95,6 +96,16 @@ uint32_t get_sensor_age_ms_by_path(const String& path) {
     return age;
 }
 
+uint32_t get_sensor_rx_ms_by_path(const String& path) {
+    uint32_t rx = 0;
+    if (path.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_rx_times.find(path);
+        if (it != sensor_rx_times.end()) rx = it->second ? it->second : 1;   // 0 means never
+        xSemaphoreGive(sensor_mutex);
+    }
+    return rx;
+}
+
 // Value if it arrived within max_age_ms, else NAN.
 float get_fresh_value_by_path(const String& path, uint32_t max_age_ms) {
     if (get_sensor_age_ms_by_path(path) > max_age_ms) return NAN;
@@ -168,12 +179,13 @@ void set_sensor_metadata(int index, const char* unit, const char* description) {
 // ── Text values ─────────────────────────────────────────────────────────────
 // Time / date from the display's clock (set from the network, UTC).
 // want_time: "14:32", else "20 Nov 2026". Returns "--" until the clock is set.
-static void clock_text(bool want_time, String& text, String& desc) {
+// dt: "YYYY-MM-DDTHH:MM:SS" (g_nav_datetime, or an NMEA 0183 sentence's)
+static void clock_text_from(const char* dt, bool want_time, String& text, String& desc) {
     static const char* const MON[12] = {"Jan","Feb","Mar","Apr","May","Jun",
                                         "Jul","Aug","Sep","Oct","Nov","Dec"};
     int yr, mo, dy, hr, mn, sc;
-    if (g_nav_datetime[0] == '\0' ||
-        sscanf(g_nav_datetime, "%d-%d-%dT%d:%d:%d", &yr, &mo, &dy, &hr, &mn, &sc) != 6 ||
+    if (dt[0] == '\0' ||
+        sscanf(dt, "%d-%d-%dT%d:%d:%d", &yr, &mo, &dy, &hr, &mn, &sc) != 6 ||
         mo < 1 || mo > 12) {
         text = "--";
         desc = want_time ? "Time (UTC)" : "Date (UTC)";
@@ -192,14 +204,26 @@ static void clock_text(bool want_time, String& text, String& desc) {
     }
 }
 
+static void clock_text(bool want_time, String& text, String& desc) {
+    clock_text_from(g_nav_datetime, want_time, text, desc);
+}
+
 // True if this field is shown as text: the Time and Date fields, from the
-// display's clock (set from PGN 126992 / 129029). desc: description to use.
+// display's clock (set from PGN 126992 / 129029), or from an NMEA 0183 RMC /
+// ZDA sentence. desc: description to use.
 bool get_sensor_text_by_path(const String& path, String& text, String& desc) {
     desc = "";
     if (path.length() == 0) return false;
-    N2kField f = n2k_field_from_stored(path);
+    uint16_t f = data_field_id_from_stored(path);
     if (f == N2K_GNSS_DATETIME) { clock_text(true,  text, desc); return true; }
     if (f == N2K_SYSTEM_TIME)   { clock_text(false, text, desc); return true; }
+    bool is_date;
+    if (n0183_is_time_field(f, &is_date)) {
+        char dt[32];
+        if (!n0183_datetime(f, dt, sizeof(dt))) dt[0] = '\0';
+        clock_text_from(dt, !is_date, text, desc);
+        return true;
+    }
     return false;
 }
 
@@ -239,8 +263,8 @@ float get_sensor_value_by_path(const String& path) {
 // Wind angles (apparent / true, off the bow) for the Single, Dual and Quad
 // Value screens. False if the field isn't one, or has no data.
 bool wind_angle_text(const String& path, String& text) {
-    N2kField f = n2k_field_from_stored(path);
-    if (f != N2K_WIND_ANGLE_APPARENT && f != N2K_WIND_ANGLE_TRUE) return false;
+    uint16_t f = data_field_id_from_stored(path);
+    if (f != N2K_WIND_ANGLE_APPARENT && f != N2K_WIND_ANGLE_TRUE && !n0183_is_wind_angle(f)) return false;
     float deg = get_sensor_value_by_path(path);       // already degrees, 0-360
     if (isnan(deg)) return false;
     format_wind_side(deg, text);
