@@ -55,6 +55,11 @@
 // ── Tapes ────────────────────────────────────────────────────────────────
 #define TAPE_BOX_H   56      // readout box
 #define HDG_PPD      5.0f    // heading tape, pixels per degree
+// Heading trend vector (as on aircraft displays): a magenta bar from the
+// centre to where the heading will be in 6 s at the present rate of turn
+#define TREND_S      6.0f    // seconds ahead
+#define TREND_TAU_S  1.5f    // smoothing of the rate (s)
+#define TREND_MIN    1.0f    // shorter than this (degrees): not shown
 
 // Set Level button: bottom middle of the attitude indicator (on the ground)
 #define SET_BTN_D      36
@@ -126,6 +131,11 @@ typedef struct {
     bool  att_valid;
     Tape  tape[2];
     Tape  hdg;             // value in degrees; span unused
+    // Heading trend vector: the rate of turn, from the heading readings
+    float    hdg_rate;     // deg/s, smoothed (+ = to starboard); NAN = not known
+    float    hdg_last;     // the reading it was last worked out from
+    uint32_t hdg_last_ms;  // when; 0 = none
+    lv_coord_t trend_px;   // the bar as drawn: px from the centre (+ = right), 0 = none
     Field field[NAV_SMALL_FIELDS];   // see field_slot
     bool  created;
     uint32_t build_id;     // see nav_display_build_id
@@ -647,6 +657,14 @@ static void hdg_draw_cb(lv_event_t* e) {
     const lv_coord_t cx = (a.x1 + a.x2 + 1) / 2;
     const float hv = t.has_value ? t.value : 0.0f;
 
+    // Trend vector, under the ticks and figures: where the heading will be
+    // in 6 s (nav_display_set_heading works out its length)
+    if (n.trend_px) {
+        static const lv_color_t TREND_COL = LV_COLOR_MAKE(0xFF, 0x00, 0xFF);
+        lv_coord_t tx = cx + n.trend_px;
+        fill(dc, LV_MIN(cx, tx), a.y1 + 3, LV_MAX(cx, tx), a.y1 + 10, TREND_COL);
+    }
+
     // Ticks along the top every 5°, numbered every 10° (N / E / S / W at the
     // cardinal points)
     const float half = (a.x2 - a.x1) / 2.0f / HDG_PPD;
@@ -1071,6 +1089,9 @@ extern "C" void nav_display_create(int s) {
     static uint32_t builds = 0;
     n.build_id = ++builds;
     n.att_valid = false;
+    n.hdg_rate = NAN;
+    n.hdg_last_ms = 0;
+    n.trend_px = 0;
     n.created = true;
     Serial.printf("[NAV] Created on screen %d\n", s);
 }
@@ -1163,6 +1184,37 @@ extern "C" void nav_display_set_heading(int s, float heading_deg, const char* de
     } else {
         copy_str(buf, sizeof(buf), "--");
     }
+
+    // Rate of turn for the trend vector, from the change in heading (so the
+    // bar ends where this tape's heading is heading for). Readings often
+    // arrive less often than this is called, so it's smoothed over ~1.5 s.
+    NavScreen& n = nav[s];
+    const uint32_t now = millis();
+    if (!fresh) {
+        n.hdg_rate = NAN;
+        n.hdg_last_ms = 0;
+    } else if (!n.hdg_last_ms || now - n.hdg_last_ms > 3000) {   // first, or after a gap
+        n.hdg_rate = 0.0f;
+        n.hdg_last = heading_deg;
+        n.hdg_last_ms = now;
+    } else if (now - n.hdg_last_ms >= 50) {
+        float dt = (now - n.hdg_last_ms) / 1000.0f;
+        float d = heading_deg - n.hdg_last;
+        if (d > 180.0f) d -= 360.0f;
+        if (d < -180.0f) d += 360.0f;
+        float k = 1.0f - expf(-dt / TREND_TAU_S);
+        if (isnan(n.hdg_rate)) n.hdg_rate = 0.0f;
+        n.hdg_rate += k * (d / dt - n.hdg_rate);
+        n.hdg_last = heading_deg;
+        n.hdg_last_ms = now;
+    }
+    lv_coord_t px = 0;
+    if (!isnan(n.hdg_rate) && fabsf(n.hdg_rate * TREND_S) >= TREND_MIN) {
+        const float max_px = lv_obj_get_width(t.obj) / 2.0f - 4.0f;   // to the tape's edge at most
+        px = (lv_coord_t)lroundf(fmaxf(-max_px, fminf(max_px, n.hdg_rate * TREND_S * HDG_PPD)));
+    }
+    if (px != n.trend_px) { n.trend_px = px; changed = true; }
+
     if (fresh != t.fresh) { t.fresh = fresh; changed = true; }
     if (strcmp(buf, t.text)) { copy_str(t.text, sizeof(t.text), buf); changed = true; }
     if (strcmp(desc ? desc : "", t.desc)) { copy_str(t.desc, sizeof(t.desc), desc); changed = true; }
