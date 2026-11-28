@@ -91,6 +91,9 @@ std::vector<String> get_all_signalk_paths();
 
 // Load persisted preferences and screen configs (from NVS or SD fallback)
 void load_preferences();
+// From loop(): brings the NVS copy of the screen settings up to date after
+// a save that went to the SD card only (once the settings pages close)
+void screen_config_nvs_sync();
 
 // Dump loaded `screen_configs` to the log for debugging
 void dump_screen_configs();

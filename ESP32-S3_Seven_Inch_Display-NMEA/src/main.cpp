@@ -2053,6 +2053,7 @@ void loop() {
                     resume_signalk_ws();
                 resume_n2k_updates();
             }
+            screen_config_nvs_sync();   // NVS copy of the screen settings, once the page has closed
         }
     }
 

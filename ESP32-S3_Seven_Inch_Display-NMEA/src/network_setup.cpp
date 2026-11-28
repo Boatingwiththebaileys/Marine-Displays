@@ -577,6 +577,91 @@ extern uint8_t LCD_Backlight;
 extern "C" int ui_get_current_screen(void);
 extern "C" void ui_set_screen(int screen_num);
 
+// One screen's settings into NVS: as one blob, else (if that's refused) in
+// 128-byte parts, which load_preferences() also reads. *invalid_len is set
+// if NVS refused the blob for its size.
+static const size_t SCREEN_NVS_CHUNK = 128;
+static bool nvs_put_screen(nvs_handle_t h, int s, bool* invalid_len) {
+    char key[32];
+    snprintf(key, sizeof(key), "screen%d", s);
+    esp_err_t err = nvs_set_blob(h, key, &screen_configs[s], sizeof(ScreenConfig));
+    if (err != ESP_OK) {
+        esp_err_t erase_err = nvs_erase_key(h, key);
+        Serial.printf("[NVS SAVE] nvs_erase_key('%s') -> %d\n", key, erase_err);
+        if (erase_err == ESP_OK) {
+            err = nvs_set_blob(h, key, &screen_configs[s], sizeof(ScreenConfig));
+            Serial.printf("[NVS SAVE] Retry nvs_set_blob('%s') -> %d\n", key, err);
+        }
+    }
+    if (err == ESP_OK) return true;
+    if (err == ESP_ERR_NVS_INVALID_LENGTH && invalid_len) *invalid_len = true;
+    const size_t total = sizeof(ScreenConfig);
+    const int parts = (total + SCREEN_NVS_CHUNK - 1) / SCREEN_NVS_CHUNK;
+    for (int part = 0; part < parts; ++part) {
+        snprintf(key, sizeof(key), "screen%d.part%d", s, part);
+        size_t part_sz = ((part + 1) * SCREEN_NVS_CHUNK > total) ? (total - part * SCREEN_NVS_CHUNK) : SCREEN_NVS_CHUNK;
+        if (nvs_set_blob(h, key, ((uint8_t *)&screen_configs[s]) + part * SCREEN_NVS_CHUNK, part_sz) != ESP_OK)
+            return false;
+    }
+    return true;
+}
+
+// ── NVS copy of the screen settings ──────────────────────────────────────
+// Saving the screens page writes them to the SD card only (writing NVS while
+// the settings pages are open has run internal RAM short). The NVS copy is
+// brought up to date later, from loop(): screen_config_nvs_sync().
+static volatile bool g_screens_nvs_dirty = false;
+static uint32_t g_screens_nvs_dirty_ms = 0;
+
+static void screens_nvs_mark_dirty() {
+    if (!g_screens_nvs_dirty) g_screens_nvs_dirty_ms = millis();
+    g_screens_nvs_dirty = true;
+}
+
+void screen_config_nvs_sync() {
+    if (!g_screens_nvs_dirty) return;
+    const uint32_t now = millis();
+    // Once the settings pages have closed (or, if one is left open, after
+    // 5 minutes), and not straight after the save
+    const bool page_open = g_config_page_last_seen != 0;
+    if (now - g_screens_nvs_dirty_ms < 5000) return;
+    if (page_open && now - g_screens_nvs_dirty_ms < 300000UL) return;
+    static uint32_t last_try = 0;
+    if (last_try && now - last_try < 30000UL) return;     // after a skipped try: wait a bit
+    last_try = now;
+    const size_t iram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (iram < 30000) {
+        Serial.printf("[NVS SYNC] Low internal RAM (%u), trying again later\n", (unsigned)iram);
+        return;
+    }
+    nvs_handle_t h;
+    if (nvs_open(PREF_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) {
+        Serial.println("[NVS SYNC] nvs_open failed, trying again later");
+        return;
+    }
+    // Only the screens whose NVS copy differs (spares the flash)
+    ScreenConfig* cur = (ScreenConfig*)heap_caps_malloc(sizeof(ScreenConfig), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    int written = 0, failed = 0;
+    for (int s = 0; s < NUM_SCREENS; ++s) {
+        char key[16];
+        snprintf(key, sizeof(key), "screen%d", s);
+        size_t len = sizeof(ScreenConfig);
+        if (cur && nvs_get_blob(h, key, cur, &len) == ESP_OK && len == sizeof(ScreenConfig) &&
+            memcmp(cur, &screen_configs[s], sizeof(ScreenConfig)) == 0)
+            continue;
+        if (nvs_put_screen(h, s, NULL)) written++; else failed++;
+        esp_task_wdt_reset();
+    }
+    free(cur);
+    nvs_commit(h);
+    nvs_close(h);
+    if (failed == 0) g_screens_nvs_dirty = false;
+    else last_try = now;                                   // try the rest again in 30 s
+    Serial.printf("[NVS SYNC] Screen settings copied to NVS: %d written, %d unchanged, %d failed (iRAM %u -> %u)\n",
+                  written, NUM_SCREENS - written - failed, failed, (unsigned)iram,
+                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+}
+
 void save_preferences(bool skip_screen_blobs = false) {
     preferences.end();
     if (!preferences.begin(SETTINGS_NAMESPACE, false)) {
@@ -610,45 +695,17 @@ void save_preferences(bool skip_screen_blobs = false) {
     esp_err_t nvs_err = skip_screen_blobs ? ESP_ERR_NVS_NOT_FOUND : nvs_open(PREF_NAMESPACE, NVS_READWRITE, &nvs_handle);
     bool any_nvs_ok = skip_screen_blobs;
     bool nvs_invalid_length_detected = false;
-    const size_t CHUNK_SIZE = 128;
     if (!skip_screen_blobs && nvs_err == ESP_OK) {
+        bool all_ok = true;
         for (int s = 0; s < NUM_SCREENS; ++s) {
             // copy runtime calibration into screen_configs
             for (int g = 0; g < 2; ++g) for (int p = 0; p < 5; ++p) screen_configs[s].cal[g][p] = gauge_cal[s][g][p];
-            char key[32];
-            snprintf(key, sizeof(key), "screen%d", s);
-            esp_err_t err = nvs_set_blob(nvs_handle, key, &screen_configs[s], sizeof(ScreenConfig));
-            if (err != ESP_OK) {
-                esp_err_t erase_err = nvs_erase_key(nvs_handle, key);
-                Serial.printf("[NVS SAVE] nvs_erase_key('%s') -> %d\n", key, erase_err);
-                if (erase_err == ESP_OK) {
-                    err = nvs_set_blob(nvs_handle, key, &screen_configs[s], sizeof(ScreenConfig));
-                    Serial.printf("[NVS SAVE] Retry nvs_set_blob('%s') -> %d\n", key, err);
-                }
-            }
-            if (err == ESP_OK) {
-                any_nvs_ok = true;
-                continue;
-            }
-            if (err == ESP_ERR_NVS_INVALID_LENGTH) {
-                nvs_invalid_length_detected = true;
-            }
-            // chunked fallback
-            size_t total = sizeof(ScreenConfig);
-            int parts = (total + CHUNK_SIZE - 1) / CHUNK_SIZE;
-            bool parts_ok = true;
-            for (int part = 0; part < parts; ++part) {
-                snprintf(key, sizeof(key), "screen%d.part%d", s, part);
-                size_t part_sz = ((part + 1) * CHUNK_SIZE > total) ? (total - part * CHUNK_SIZE) : CHUNK_SIZE;
-                esp_err_t perr = nvs_set_blob(nvs_handle, key, ((uint8_t *)&screen_configs[s]) + part * CHUNK_SIZE, part_sz);
-                if (perr != ESP_OK) { parts_ok = false; break; }
-            }
-            if (parts_ok) {
-                any_nvs_ok = true;
-            }
+            if (nvs_put_screen(nvs_handle, s, &nvs_invalid_length_detected)) any_nvs_ok = true;
+            else all_ok = false;
         }
         nvs_commit(nvs_handle);
         nvs_close(nvs_handle);
+        if (all_ok) g_screens_nvs_dirty = false;          // the NVS copy is up to date
     } else if (!skip_screen_blobs) {
         Serial.printf("[ERROR] nvs_open failed: %d\n", nvs_err);
     }
@@ -1055,7 +1112,10 @@ void load_preferences() {
     }
 
     if (restored_from_sd) {
-        Serial.println("[CONFIG RESTORE] Screen configs restored from SD after NVS was blank/default.");
+        Serial.println("[CONFIG RESTORE] Screen settings loaded from the SD card");
+        // The NVS copy may be older (saves go to SD first): bring it up to
+        // date shortly (screen_config_nvs_sync only writes those that differ)
+        screens_nvs_mark_dirty();
     }
 
     // Copy loaded calibration into gauge_cal for runtime use
@@ -2830,8 +2890,10 @@ void handle_save_gauges() {
             // SD failed: fall back to full NVS persist
             save_preferences(false);
         } else {
-            // SD succeeded: persist WiFi/device settings to NVS, skip screen blobs
+            // SD succeeded: persist WiFi/device settings to NVS, skip screen
+            // blobs for now; screen_config_nvs_sync() copies them later
             save_preferences(true);
+            screens_nvs_mark_dirty();
         }
 
         // Do NOT schedule WS resume here — the user is still on the config page
