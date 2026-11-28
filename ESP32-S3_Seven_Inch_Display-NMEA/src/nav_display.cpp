@@ -117,6 +117,9 @@ typedef struct {
     lv_obj_t* root;
     lv_obj_t* adi;
     lv_obj_t* set_btn;
+    lv_obj_t* confirm;           // "Set level?" popup (hidden until the button is tapped)
+    lv_obj_t* confirm_vals;      // its "Pitch .. Roll .." line
+    lv_timer_t* confirm_timer;   // closes the popup if left open; NULL while hidden
     float pitch, roll;
     bool  att_valid;
     Tape  tape[2];
@@ -531,15 +534,76 @@ static void set_btn_restore_cb(lv_timer_t* t) {
     lv_timer_del(t);
 }
 
-// Tap: the current pitch and roll become level
+// ── "Set level?" popup ───────────────────────────────────────────────────
+// The Set button is easy to brush when swiping between screens, so it asks
+// first. The popup is built with the screen and shown / hidden, never
+// deleted on its own: it goes with the screen's root, so nothing can point
+// at a deleted popup.
+#define CONFIRM_TIMEOUT_MS  10000
+#define CONFIRM_W           480
+#define CONFIRM_H           264
+#define CONFIRM_BTN_W       190
+#define CONFIRM_BTN_H       64
+
+static void confirm_hide(int s) {
+    NavScreen& n = nav[s];
+    if (n.confirm_timer) { lv_timer_del(n.confirm_timer); n.confirm_timer = NULL; }
+    if (n.confirm) lv_obj_add_flag(n.confirm, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void confirm_timeout_cb(lv_timer_t* t) {
+    confirm_hide((int)(intptr_t)t->user_data);     // deletes this timer
+}
+
+// The popup is going with the screen: stop its timer
+static void confirm_deleted_cb(lv_event_t* e) {
+    NavScreen& n = nav[(int)(intptr_t)lv_event_get_user_data(e)];
+    if (n.confirm_timer) { lv_timer_del(n.confirm_timer); n.confirm_timer = NULL; }
+    n.confirm = NULL;
+    n.confirm_vals = NULL;
+}
+
+// Cancel button, or a tap anywhere outside the box
+static void confirm_cancel_cb(lv_event_t* e) {
+    confirm_hide((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+// Set level: the pitch and roll now (not when the popup opened) become level
+static void confirm_ok_cb(lv_event_t* e) {
+    int s = (int)(intptr_t)lv_event_get_user_data(e);
+    confirm_hide(s);
+    float p, r;
+    if (!nav_read_attitude(s, &p, &r)) {           // the data went away while asking
+        Serial.println("[NAV] Set level: no attitude data, not changed");
+        return;
+    }
+    attitude_set_level(p, r);
+    lv_obj_set_style_bg_color(nav[s].set_btn, SET_BTN_OK, 0);
+    lv_timer_create(set_btn_restore_cb, 1000, nav[s].set_btn);
+}
+
+static void confirm_show(int s) {
+    NavScreen& n = nav[s];
+    if (!n.confirm) return;
+    char buf[64];
+    if (n.att_valid)
+        snprintf(buf, sizeof(buf), "Now: pitch %+.1f\xC2\xB0   roll %+.1f\xC2\xB0", n.pitch, n.roll);
+    else
+        buf[0] = '\0';
+    lv_label_set_text(n.confirm_vals, buf);
+    lv_obj_clear_flag(n.confirm, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(n.confirm);
+    if (n.confirm_timer) lv_timer_reset(n.confirm_timer);
+    else n.confirm_timer = lv_timer_create(confirm_timeout_cb, CONFIRM_TIMEOUT_MS, (void*)(intptr_t)s);
+}
+
+// Tap: ask before making the current pitch and roll level
 static void set_btn_cb(lv_event_t* e) {
     int s = (int)(intptr_t)lv_event_get_user_data(e);
     if (s < 0 || s >= NUM_SCREENS || !nav[s].created) return;
     float p, r;
     if (!nav_read_attitude(s, &p, &r)) return;     // nothing to level against
-    attitude_set_level(p, r);
-    lv_obj_set_style_bg_color(nav[s].set_btn, SET_BTN_OK, 0);
-    lv_timer_create(set_btn_restore_cb, 1000, nav[s].set_btn);
+    confirm_show(s);
 }
 
 // ── Create / destroy ─────────────────────────────────────────────────────
@@ -628,6 +692,60 @@ static void make_field(lv_obj_t* parent, Field& f, int x, int y, int w, int h,
     f.val  = small_label(parent, x + 6, y + LABEL_H, w - 12, font, val_col, LV_TEXT_ALIGN_CENTER);
     set_field_value(f, "--");
     layout_label_row(f);
+}
+
+static lv_obj_t* confirm_button(lv_obj_t* parent, const char* txt, lv_color_t col,
+                                lv_align_t align, lv_coord_t x_ofs, int s, lv_event_cb_t cb) {
+    lv_obj_t* b = plain_obj(parent, 0, 0, CONFIRM_BTN_W, CONFIRM_BTN_H);
+    lv_obj_align(b, align, x_ofs, -20);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_bg_color(b, col, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, lv_color_white(), 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_border_width(b, 4, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void*)(intptr_t)s);
+    lv_obj_t* l = lv_label_create(b);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_text_font(l, &inter_24, 0);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_center(l);
+    return b;
+}
+
+// Built hidden. A full-screen dimmed layer under the box catches every touch,
+// so a swipe can't change screen or press anything behind it while it's up.
+static void confirm_build(int s, lv_obj_t* root) {
+    NavScreen& n = nav[s];
+    n.confirm = plain_obj(root, 0, 0, UI_SCR_W, UI_SCR_H);
+    lv_obj_add_flag(n.confirm, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_color(n.confirm, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(n.confirm, LV_OPA_60, 0);
+    lv_obj_add_event_cb(n.confirm, confirm_cancel_cb, LV_EVENT_CLICKED, (void*)(intptr_t)s);
+    lv_obj_add_event_cb(n.confirm, confirm_deleted_cb, LV_EVENT_DELETE, (void*)(intptr_t)s);
+
+    // The box: clickable so a tap on it (not a button) doesn't cancel
+    lv_obj_t* box = plain_obj(n.confirm, 0, 0, CONFIRM_W, CONFIRM_H);
+    lv_obj_center(box);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(box, 16, 0);
+    lv_obj_set_style_bg_color(box, lv_color_make(0x18, 0x18, 0x18), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(box, lv_color_white(), 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+
+    lv_obj_t* title = small_label(box, 20, 16, CONFIRM_W - 40, &inter_32, lv_color_white(), LV_TEXT_ALIGN_CENTER);
+    lv_label_set_text(title, "Set level?");
+    lv_obj_t* body = small_label(box, 20, 64, CONFIRM_W - 40, &inter_24, lv_color_white(), LV_TEXT_ALIGN_CENTER);
+    lv_label_set_long_mode(body, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(body, "Zero pitch and roll at\nthe current reading?");
+    n.confirm_vals = small_label(box, 20, 128, CONFIRM_W - 40, &inter_24, DIM_COL, LV_TEXT_ALIGN_CENTER);
+
+    // Cancel on the left, Set on the right: neither sits over the Set Level
+    // button, so a second accidental tap there lands outside and cancels
+    confirm_button(box, "Cancel", lv_color_make(0x50, 0x50, 0x50), LV_ALIGN_BOTTOM_LEFT, 20, s, confirm_cancel_cb);
+    confirm_button(box, "Set level", SET_BTN_OK, LV_ALIGN_BOTTOM_RIGHT, -20, s, confirm_ok_cb);
 }
 
 extern "C" void nav_display_destroy(int s) {
@@ -740,6 +858,7 @@ extern "C" void nav_display_create(int s) {
                    parse_hex_color(nav_field_color(cfg, k), white), cs.font);
     }
     lv_obj_move_foreground(n.set_btn);              // keep the button on top
+    confirm_build(s, n.root);                       // ...and its popup above that
 
     // Log what was built, to check the settings took effect
     {
