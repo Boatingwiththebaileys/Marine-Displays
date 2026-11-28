@@ -1,5 +1,6 @@
 #include "unit_convert.h"
 #include "nmea0183_fields.h"
+#include "imu_i2c.h"
 #include <math.h>
 
 UnitSystem unit_system = UNIT_NAUTICAL_METRIC;  // default: knots / °C / mbar
@@ -103,6 +104,12 @@ float convert_unit(float si_value, const String& si_unit, String& out_unit) {
     if (si_unit == "m/s") {
         out_unit = speed_unit_label();
         return convert_speed(si_value);
+    }
+
+    // Turn rate: rad/s → °/s
+    if (si_unit == "rad/s") {
+        out_unit = String("\xC2\xB0") + "/s";
+        return si_value * 57.2957795f;
     }
 
     // Angle: rad → degrees (universal)
@@ -281,6 +288,7 @@ uint8_t get_display_decimals(const char* description) {
         if (strcmp(description, e->label) == 0) return e->dp;
     uint8_t dp;
     if (n0183_decimals_for_label(description, &dp)) return dp;   // NMEA 0183 fields
+    if (imu_decimals_for_label(description, &dp)) return dp;     // I2C sensor fields
     return 1;  // sensible default
 }
 

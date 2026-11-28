@@ -29,6 +29,7 @@ bool test_mode = false;
 #include "value_label.h"   // format_value_text
 #include "screen_sources.h"
 #include "nmea0183_fields.h"
+#include "imu_i2c.h"
 #include "gauge_number_display.h"
 #include "graph_display.h"
 #include "position_display.h"
@@ -1525,6 +1526,9 @@ void setup() {
     // NMEA 0183 on the RS485 terminal (if switched on in Data Setup)
     nmea0183_begin();
 
+    // I2C motion sensor (if chosen in Data Setup): connects to the last choice
+    imu_begin();
+
     Serial.println("Display initialized with WiFi optimizations.");
     Serial.print("WiFi SSID: ");
     Serial.println(WiFi.SSID());
@@ -1536,6 +1540,10 @@ void setup() {
 
 void loop() {
     config_server.handleClient();
+    // I2C motion sensor: here, before the early returns below, so it keeps
+    // reading while the settings page is open (its live readout uses it).
+    // Same task as the touch screen and IO expander, which share the bus.
+    imu_loop();
     poll_wifi_scan();   // collect background WiFi scan results without blocking
 
     // Internal RAM once a minute, so logs show how close to the limit it runs

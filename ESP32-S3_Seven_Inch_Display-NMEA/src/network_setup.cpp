@@ -20,6 +20,7 @@
 #include "screen_config_c_api.h"
 #include "multi_value_display.h"   // multi_value_count
 #include "nmea0183_fields.h"       // NMEA 0183 fields in the dropdowns
+#include "imu_i2c.h"               // I2C sensor: fields in the dropdowns, Data Setup section
 #include "nav_display.h"           // nav_read_attitude (Set Level)
 #include "screen_sources.h"        // data sources of the Wind / AIS / Position / Anchor / Attitude screens
 #include <algorithm>
@@ -1219,6 +1220,12 @@ void handle_gauges_page() {
             const N0183FieldInfo* fi = n0183_field_at(i);
             html += "<option value=\""; html += (int)fi->id; html += "\">";
             html += fi->label; html += " ("; html += fi->sentence; html += ")</option>";
+        }
+        html += "</optgroup><optgroup label=\"I2C\">";
+        for (int i = 0; i < imu_field_count(); ++i) {
+            const ImuFieldInfo* fi = imu_field_at(i);
+            html += "<option value=\""; html += (int)fi->id; html += "\">";
+            html += fi->label; html += " ("; html += imu_sensor_name(); html += ")</option>";
         }
         html += "</optgroup>";
     }
@@ -3107,6 +3114,9 @@ void handle_data_page() {
         html += "<pre id='traffic'></pre>";
     }
 
+    // ── I2C motion sensor (imu_i2c.cpp). Applied straight away, no reboot.
+    imu_settings_html(html);
+
     html += "<p style='text-align:center; margin-top:14px;'><a href='/'>Back</a></p>";
 
     html += "<script>"
@@ -3664,6 +3674,7 @@ void setup_network() {
     config_server.on("/data", handle_data_page);
     config_server.on("/save-n2k", HTTP_POST, handle_save_n2k);
     config_server.on("/save-0183", HTTP_POST, handle_save_0183);
+    imu_register_routes(config_server);       // /save-i2c, /i2c/status
     config_server.on("/nmea0183/log", HTTP_GET, []() {
         uint32_t since = config_server.hasArg("since") ? (uint32_t)strtoul(config_server.arg("since").c_str(), nullptr, 10) : 0;
         config_server.sendHeader("Cache-Control", "no-store");

@@ -5,6 +5,7 @@
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
 #include "nmea0183_fields.h"
+#include "imu_i2c.h"
 #include "ui.h"
 #include <Arduino.h>
 #include <stdio.h>
@@ -173,6 +174,7 @@ static String description_to_acronym(const char* description) {
             return String(e->abbrev);
     }
     if (const char* a = n0183_abbrev_for_label(description)) return String(a);   // NMEA 0183 fields
+    if (const char* a = imu_abbrev_for_label(description)) return String(a);     // I2C sensor fields
 
     // Fallback: first letter of each word, uppercased
     String result = "";

@@ -15,6 +15,7 @@
 #include "n2k_gateway.h"          // Optional: same data from a WiFi gateway
 #include "nmea_demo.h"            // Optional: synthetic Demonstration data
 #include "nmea0183_fields.h"      // NMEA 0183 field IDs, units and labels
+#include "imu_i2c.h"              // I2C sensor field IDs, units and labels
 #include <N2kMessages.h>
 #include <N2kMessagesEnumToStr.h>
 #include <freertos/FreeRTOS.h>
@@ -399,6 +400,7 @@ N2kField n2k_field_from_stored(const String& stored) {
 
 int data_field_angle_kind(const String& stored, const String& unit) {
     uint16_t id = data_field_id_from_stored(stored);
+    if (id >= IMU_FIELD_FIRST) return DATA_ANGLE_NONE;      // I2C sensor: no angles
     if (id >= N0183_FIELD_FIRST) return n0183_angle_kind(id);
     switch (id) {
         case N2K_HEADING: case N2K_COG: case N2K_WPT_BEARING:
@@ -433,6 +435,7 @@ uint16_t data_field_id_from_stored(const String& stored) {
         int v = stored.toInt();
         if (v > 0 && v < (int)N2K_FIELD_COUNT) return (uint16_t)v;
         if (n0183_is_field_id(v)) return (uint16_t)v;
+        if (imu_is_field_id(v)) return (uint16_t)v;
         return 0;
     }
     return (uint16_t)n2k_field_from_path(stored);
@@ -458,6 +461,7 @@ void n2k_refresh_slot_fields() {
 // value (that was three String allocations per value, in internal RAM).
 static bool field_meta_set[N2K_FIELD_COUNT];
 static bool field_meta_set_0183[N0183_FIELD_LAST - N0183_FIELD_FIRST + 1];
+static bool field_meta_set_imu[IMU_FIELD_LAST - IMU_FIELD_FIRST + 1];
 
 void data_route_value(uint16_t id, float value) {
     if (id == 0) return;
@@ -490,6 +494,13 @@ void data_route_value(uint16_t id, float value) {
         const N0183FieldInfo* fi = n0183_field_info(id);
         if (!fi) return;
         field_meta_set_0183[id - N0183_FIELD_FIRST] = true;
+        if (fi->unit[0]) set_sensor_unit_by_path(key, String(fi->unit));
+        set_sensor_description_by_path(key, String(fi->label));
+    } else if (id >= IMU_FIELD_FIRST && id <= IMU_FIELD_LAST) {
+        if (field_meta_set_imu[id - IMU_FIELD_FIRST]) return;
+        const ImuFieldInfo* fi = imu_field_info(id);
+        if (!fi) return;
+        field_meta_set_imu[id - IMU_FIELD_FIRST] = true;
         if (fi->unit[0]) set_sensor_unit_by_path(key, String(fi->unit));
         set_sensor_description_by_path(key, String(fi->label));
     }
