@@ -13,11 +13,11 @@
 #   - adds the boot_app0 write when it's missing (`-t nobuild` uploads only
 #     the app), so the bootloader always starts app0 after a USB upload rather
 #     than a stale app1 left by a previous OTA update.
-# Everything goes in the one esptool run. It replaces each project's old
+# Everything goes in the one esptool run. It replaces this project's old
 # fix_ota_boot.py, which ran esptool a second time to write 0x29000 but left
 # the 0xe000 write in place.
 #
-# Use in platformio.ini:   extra_scripts = ... ../tools/fix_flash_images.py
+# Use in platformio.ini:   extra_scripts = ... fix_flash_images.py
 
 Import("env")  # noqa: F821  (provided by PlatformIO)
 
