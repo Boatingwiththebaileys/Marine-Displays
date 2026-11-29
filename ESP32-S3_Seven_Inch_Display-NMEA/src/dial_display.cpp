@@ -319,20 +319,22 @@ static void dial_draw_cb(lv_event_t* e) {
     const float a0 = value_angle(d, d.min), a1 = value_angle(d, d.max);
     const float rt = r_track(g), tw = track_w(g);
 
-    // Rim, face, the scale's band and the sectors on it
+    // Rim, face, the scale's band and the sectors on it: the band is as deep
+    // as the numbered ticks, so the sectors' colour lies under the whole tick
     band(dc, g, 0.0f, 360.0f, r_face(g) - 1.0f, g.r, hex_color(d.bezel_color, lv_color_make(0x9A, 0xA0, 0xA6)));
     fill_disc(dc, g, r_face(g), hex_color(d.face_color, lv_color_make(0x16, 0x20, 0x2C)),
               (lv_opa_t)(d.face_opa > 100 ? 255 : d.face_opa * 255 / 100));
-    band(dc, g, a0, a1, rt - tw, rt, hex_color(d.track_color, lv_color_make(0x3C, 0x43, 0x4B)));
+    const float band_in = major_in(g);
+    band(dc, g, a0, a1, band_in, rt, hex_color(d.track_color, lv_color_make(0x3C, 0x43, 0x4B)));
     for (int k = 0; k < DIAL_SECTORS; k++) {
         if (!(d.sector_on & (1 << k))) continue;
         float f = clampf(d.sector[k].from, d.min, d.max), t = clampf(d.sector[k].to, d.min, d.max);
         if (f == t) continue;
-        band(dc, g, value_angle(d, f), value_angle(d, t), rt - tw, rt, hex_color(d.sector[k].color, W));
+        band(dc, g, value_angle(d, f), value_angle(d, t), band_in, rt, hex_color(d.sector[k].color, W));
     }
 
-    // Ticks across the band (in the sector's colour where they're in one),
-    // numbered at the big ones
+    // Ticks on top of the band and sectors, in the tick colour; numbered at
+    // the big ones
     if (d.max > d.min) {
         const float step = major_step(d);
         const int dp = scale_decimals(d, step);
@@ -346,10 +348,8 @@ static void dial_draw_cb(lv_event_t* e) {
             const float v = j * mstep;
             const bool major = (j % (minor + 1)) == 0;
             const float ang = value_angle(d, v);
-            const int sec = sector_of(d, v);
-            const lv_color_t c = sec >= 0 ? hex_color(d.sector[sec].color, tick_col) : tick_col;
-            if (major) line(dc, polar(g, ang, major_in(g)), polar(g, ang, rt), c, mw);
-            else       line(dc, polar(g, ang, rt - tw), polar(g, ang, rt), c, 2);
+            if (major) line(dc, polar(g, ang, band_in), polar(g, ang, rt), tick_col, mw);
+            else       line(dc, polar(g, ang, rt - tw), polar(g, ang, rt), tick_col, 2);
             if (major && (d.opts & DIAL_OPT_NUMBERS)) {
                 char buf[16];
                 float shown = fabsf(v) < mstep / 4 ? 0.0f : v;   // no "-0"

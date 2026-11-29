@@ -13,7 +13,7 @@
 #include <WebServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
-#include <SD_MMC.h>
+#include "SD_Card.h"                // SD_MMC: this board's SD card (on SPI, see SD_Card.h)
 #include <nvs.h>
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
@@ -549,9 +549,9 @@ static void dial_in(Reader& r, JsonObjectConst o, const String& w, DialConfig& d
     DialConfig before = d;
     bool b;
     if (rd_bool(r, o, "set_up", w, b) && !b) {
-        // Not set up in the file: the defaults (as the display would use)
-        dial_config_defaults(&d);
-        d.magic = 0;
+        // Not set up in the file: blank, as a dial that was never set up (the
+        // display and the settings page then use the defaults)
+        memset(&d, 0, sizeof(d));
         return;
     }
     if (d.magic != DIAL_MAGIC) dial_config_defaults(&d);

@@ -2355,7 +2355,7 @@ void handle_gauges_screen() {
         html += "<label title='sound the buzzer while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
                 "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Buzzer</label></div>";
     }
-    html += "<small style='color:#888'>Drawn on the scale's band; ticks in a sector take its colour. "
+    html += "<small style='color:#888'>Drawn on the scale's band, under the tick marks. "
             "Buzzer: sounds (repeating after the cooldown) while the value is in the sector, "
             "as set by the Buzzer mode in Device Settings (Off / Global / Per-screen).</small></div>";
     flushHtml();
