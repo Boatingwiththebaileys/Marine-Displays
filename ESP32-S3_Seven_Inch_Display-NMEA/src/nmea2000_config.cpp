@@ -1104,6 +1104,12 @@ void enable_nmea2000() {
     init_sensor_mutex();
     n2k_refresh_slot_fields();   // before any task can call route_value()
 
+    // Off: no NMEA 2000 at all; the CAN port isn't opened
+    if (n2k_off_selected()) {
+        Serial.println("[N2K] Off: NMEA 2000 not started (CAN port not opened)");
+        return;
+    }
+
     // Demonstration selected: don't open the CAN port; generate synthetic
     // messages and feed them to the same handler.
     if (n2k_demo_selected()) {

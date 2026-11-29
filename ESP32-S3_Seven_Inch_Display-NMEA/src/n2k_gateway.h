@@ -12,6 +12,7 @@
 #include "n2k_gateway_decoder.h"
 
 struct N2kGwSettings {
+    bool off = false;                   // true = no NMEA 2000 at all (CAN port not opened)
     bool demo = false;                  // true = Demonstration data (nmea_demo)
     bool use_wifi = false;              // false = CAN port (default)
     uint8_t format = N2KGW_FMT_YDRAW;   // N2kGwFormat
@@ -24,6 +25,7 @@ void n2k_gw_load(N2kGwSettings& s);
 void n2k_gw_save(const N2kGwSettings& s);
 const N2kGwSettings& n2k_gw_settings();     // as loaded at boot
 
+bool n2k_off_selected();                    // Off selected (no NMEA 2000)?
 bool n2k_gw_enabled();                      // WiFi gateway selected?
 bool n2k_demo_selected();                   // Demonstration data selected?
 void n2k_gw_start(N2kGwMsgHandler handler);

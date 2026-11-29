@@ -18,6 +18,8 @@ enum : uint16_t {
     F_IMU_MAG_X, F_IMU_MAG_Y, F_IMU_MAG_Z,
     // Worked out from the readings (imu_calibration.cpp)
     F_IMU_HEADING, F_IMU_PITCH, F_IMU_ROLL, F_IMU_ROT,
+    // G meter, as in an aircraft: the load factor along the boat's up axis
+    F_IMU_G, F_IMU_G_MAX, F_IMU_G_MIN,
 };
 
 // Raw readings, in the sensor's own axes. Gyro in rad/s (shown as °/s),
@@ -37,6 +39,9 @@ static const ImuFieldInfo FIELDS[] = {
     {F_IMU_PITCH, "Pitch",            "rad",   1, "PITCH"},
     {F_IMU_ROLL,  "Roll",             "rad",   1, "ROLL"},
     {F_IMU_ROT,   "Rate of Turn",     "rad",   1, "ROT"},     // rad/s, as N2K rate of turn
+    {F_IMU_G,     "G Load",           "G",     2, "G"},       // 1.00 at rest, level
+    {F_IMU_G_MAX, "G Load Max",       "G",     2, "G MAX"},   // since start-up or reset
+    {F_IMU_G_MIN, "G Load Min",       "G",     2, "G MIN"},
 };
 static const int FIELD_COUNT = sizeof(FIELDS) / sizeof(FIELDS[0]);
 
@@ -127,6 +132,32 @@ static String   g_scan;                      // other I2C devices seen, for the 
 static float    g_last[FIELD_COUNT];         // last values, for the Data Setup page
 static bool     g_have_last = false;
 
+// ── G meter ──────────────────────────────────────────────────────────────
+// As an aircraft's: the normal load factor, n = (specific force along the
+// boat's up axis) / g. The accelerometer measures specific force (it reads
+// +1 g up at rest), so n is 1.00 sitting level, above 1 when the hull is
+// pushed up (climbing a wave, landing off one, a slam), below 1 falling off
+// a crest, 0 in free fall. Along the boat's own axis, as the pilot feels it,
+// so heeled 20 degrees at rest it reads cos 20 = 0.94. Damped a little like a
+// meter's needle; the max and min hold the peaks until reset.
+static const float G_STD = 9.80665f;
+static const float G_TAU_S = 0.1f;           // damping of the reading
+static float g_load = NAN, g_load_max = NAN, g_load_min = NAN;
+
+static void g_update(float acc_up, float dt) {
+    float n = acc_up / G_STD;
+    if (!isfinite(n)) return;
+    if (isnan(g_load) || dt <= 0.0f || dt > 0.5f) g_load = n;
+    else g_load += (1.0f - expf(-dt / G_TAU_S)) * (n - g_load);
+    if (isnan(g_load_max) || g_load > g_load_max) g_load_max = g_load;
+    if (isnan(g_load_min) || g_load < g_load_min) g_load_min = g_load;
+}
+
+void imu_g_reset() {
+    g_load_max = g_load_min = g_load;
+    Serial.println("[IMU] G max / min reset");
+}
+
 // Every device answering on the bus, e.g. "0x14 0x24 0x38"
 static String i2c_scan() {
     String s;
@@ -153,7 +184,9 @@ static bool device_answers(uint8_t addr) {
 static void publish(float v[FIELD_COUNT]) {
     static uint32_t last_ms = 0;
     uint32_t now = millis();
-    imu_ahrs_update(&v[1], &v[4], &v[7], last_ms ? (now - last_ms) / 1000.0f : 0.0f);
+    const float dt = last_ms ? (now - last_ms) / 1000.0f : 0.0f;
+    imu_ahrs_update(&v[1], &v[4], &v[7], dt);
+    g_update(v[3], dt);                       // every reading, so the peaks are caught
     last_ms = now;
     if (now - g_last_publish_ms < PUBLISH_MS) return;
     g_last_publish_ms = now;
@@ -163,6 +196,9 @@ static void publish(float v[FIELD_COUNT]) {
     v[11] = at.pitch_rad;
     v[12] = at.roll_rad;
     v[13] = at.rot_rad_s;
+    v[14] = g_load;
+    v[15] = g_load_max;
+    v[16] = g_load_min;
     for (int i = 0; i < FIELD_COUNT; i++) {
         g_last[i] = v[i];
         if (isfinite(v[i])) data_route_value(FIELDS[i].id, v[i]);
@@ -175,6 +211,7 @@ static void disconnect() {
     g_addr = 0;
     g_fails = 0;
     g_have_last = false;
+    g_load = g_load_max = g_load_min = NAN;   // start again with the next reading
 }
 
 // Look for the sensor; set it up if it answers
@@ -233,7 +270,9 @@ static void demo_reading(float v[FIELD_COUNT]) {
     // Accelerometer at rest reads +1 g up: x forward, y to port, z up
     v[1] = -G * sp + noise(0.05f);
     v[2] =  G * sr * cp + noise(0.05f);
-    v[3] =  G * cr * cp + noise(0.05f);
+    // ...plus heave: the hull rising and falling ~0.3 m on the waves, so the
+    // G load moves about 1.00
+    v[3] =  G * cr * cp - sea * 0.3f * powf(TWO_PI_F / 4.3f, 2) * sinf(TWO_PI_F * t / 4.3f + 0.5f) + noise(0.05f);
     v[4] = droll + noise(0.005f);                                           // gyro, rad/s
     v[5] = dpitch + noise(0.005f);
     v[6] = dhdg + noise(0.003f);
@@ -397,7 +436,10 @@ void imu_settings_html(String& html) {
             "<tr><td>Magnetic heading</td><td id='i2c10' colspan='3'></td></tr>"
             "<tr><td>Pitch (bow up +)</td><td id='i2c11' colspan='3'></td></tr>"
             "<tr><td>Roll (starboard down +)</td><td id='i2c12' colspan='3'></td></tr>"
-            "<tr><td>Rate of turn (starboard +)</td><td id='i2c13' colspan='3'></td></tr></table>";
+            "<tr><td>Rate of turn (starboard +)</td><td id='i2c13' colspan='3'></td></tr>"
+            "<tr><td>G load (now / max / min)</td><td id='i2c14'></td><td id='i2c15'></td><td id='i2c16'></td></tr></table>"
+            "<div style='text-align:center;margin-top:4px;'><button type='button' class='tab-btn' style='padding:6px 14px;' "
+              "onclick=\"fetch('/i2c/greset',{method:'POST'})\">Reset G Max / Min</button></div>";
     html += "<script>"
             "function pollI2c(){"
               "fetch('/i2c/status').then(function(r){return r.json();}).then(function(d){"
@@ -412,6 +454,7 @@ void imu_settings_html(String& html) {
                   "document.getElementById('i2c11').textContent=f(p,'\u00b0');"
                   "document.getElementById('i2c12').textContent=f(r,'\u00b0');"
                   "document.getElementById('i2c13').textContent=f(t*60,'\u00b0/min');"
+                  "for(var g=14;g<=16;g++){var x=parseFloat(d.v[g]);document.getElementById('i2c'+g).textContent=isNaN(x)?'--':x.toFixed(2)+' G';}"
                   "document.getElementById('i2ccal').textContent='(level '+(d.cal.level?'calibrated':'not calibrated')"
                     "+', compass '+(d.cal.mag?'calibrated':'not calibrated')+')';}"
               "}).catch(function(){});"
@@ -449,6 +492,10 @@ void imu_register_routes(WebServer& server) {
         imu_apply((uint8_t)server.arg("src").toInt());
         server.send(200, "application/json", "{\"ok\":true}");
     });
+    server.on("/i2c/greset", HTTP_POST, [&server]() {
+        imu_g_reset();
+        server.send(200, "application/json", "{\"ok\":true}");
+    });
     server.on("/i2c/status", HTTP_GET, [&server]() {
         String j = "{\"st\":\"" + status_text() + "\",\"cal\":{\"level\":" + String(imu_cal_level_saved() ? 1 : 0) +
                    ",\"mag\":" + String(imu_cal_is_saved() ? 1 : 0) + "},\"v\":";
@@ -458,7 +505,7 @@ void imu_register_routes(WebServer& server) {
             for (int i = 0; i < FIELD_COUNT; i++) {
                 float x = g_last[i];
                 if (i == 0) x -= 273.15f;
-                else if ((i >= 4 && i <= 6) || i >= 11) x *= 57.2957795f;   // rad, rad/s -> °
+                else if ((i >= 4 && i <= 6) || (i >= 11 && i <= 13)) x *= 57.2957795f;   // rad, rad/s -> °
                 char b[16];
                 snprintf(b, sizeof(b), "%.2f", x);
                 if (i) j += ',';

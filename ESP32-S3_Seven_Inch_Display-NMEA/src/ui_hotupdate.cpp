@@ -5,6 +5,7 @@
 #include "dual_number_display.h"
 #include "multi_value_display.h"
 #include "nav_display.h"
+#include "dial_display.h"
 #include "gauge_number_display.h"
 #include "ui_Settings.h"
 #include "graph_display.h"
@@ -230,6 +231,7 @@ bool apply_screen_visuals_for_one(int s) {
         if (t != DISPLAY_TYPE_ANCHOR)   anchor_display_destroy(s);
         if (t != DISPLAY_TYPE_ATTITUDE) attitude_display_destroy(s);
         if (t != DISPLAY_TYPE_NAV)      nav_display_destroy(s);
+        if (!IS_DIAL_TYPE(t))           dial_display_destroy(s);
         set_none_message(s, t == DISPLAY_TYPE_NONE);
     }
     if (screen_configs[s].display_type == DISPLAY_TYPE_NONE) {
@@ -260,6 +262,21 @@ bool apply_screen_visuals_for_one(int s) {
                              get_top_icon_obj_for_screen(s), get_bottom_icon_obj_for_screen(s) };
         for (lv_obj_t* o : hide) if (o) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
         nav_display_create(s);     // hides the background image
+        return true;
+    }
+    if (IS_DIAL_TYPE(screen_configs[s].display_type)) {
+        // Dial / Dual Dial cover the whole screen; rebuilt so setting changes take effect
+        Serial.printf("[APPLY_ONE] s=%d → DIAL\n", s);
+        number_display_destroy(s);
+        dual_number_display_destroy(s);
+        multi_value_display_destroy(s);
+        gauge_number_display_destroy(s);
+        graph_display_destroy(s);
+        lv_obj_t* hide[] = { get_upper_needle_obj_for_screen(s), get_lower_needle_obj_for_screen(s),
+                             get_top_icon_obj_for_screen(s), get_bottom_icon_obj_for_screen(s),
+                             get_background_img_obj_for_screen(s) };
+        for (lv_obj_t* o : hide) if (o) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+        dial_display_create(s);
         return true;
     }
     {

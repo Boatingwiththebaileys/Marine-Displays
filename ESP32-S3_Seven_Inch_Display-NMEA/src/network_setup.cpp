@@ -22,6 +22,7 @@
 #include "nmea0183_fields.h"       // NMEA 0183 fields in the dropdowns
 #include "imu_i2c.h"               // I2C sensor: fields in the dropdowns, Data Setup section
 #include "nav_display.h"           // nav_read_attitude (Set Level)
+#include "dial_display.h"          // dial_peak_reset
 #include "screen_sources.h"        // data sources of the Wind / AIS / Position / Anchor / Attitude screens
 #include <algorithm>
 #include "nmea2000_config.h"
@@ -984,6 +985,8 @@ void load_preferences() {
                 strncpy(nav_field_color(&screen_configs[s], k), "#FFFFFF", 7);
             }
             screen_configs[s].nav_range[0] = screen_configs[s].nav_range[1] = 0.0f;
+            screen_configs[s].nav_grid_spread = NAV_GRID_SPREAD_DEF;   // ground grid (off)
+            screen_configs[s].nav_grid_tile = 100;
             for (int g = 0; g < 2; ++g) {           // tape graphs: off, 1 minute, green
                 screen_configs[s].nav_graph_on[g] = 0;
                 screen_configs[s].nav_graph_range[g] = GRAPH_TIME_1M;
@@ -1151,12 +1154,12 @@ static const char* display_type_name(int t) {
     static const char* const names[DISPLAY_TYPE_COUNT] = {
         "Gauge", "Single Value", "Dual Value", "Quad Value", "Gauge + Value", "Graph",
         "Compass", "Position", "AIS", "Attitude", "Anchor Alarm", "Wind",
-        "Hex Value", "Octo Value", "None", "Navigation"};
+        "Hex Value", "Octo Value", "None", "Navigation", "Dial Gauge", "Dual Dial Gauge"};
     return (t >= 0 && t < DISPLAY_TYPE_COUNT) ? names[t] : "Unknown";
 }
 // Order of the Display Type dropdown: value screens together, None last
 static const uint8_t DISPLAY_TYPE_MENU[DISPLAY_TYPE_COUNT] = {
-    DISPLAY_TYPE_GAUGE, DISPLAY_TYPE_NUMBER, DISPLAY_TYPE_DUAL, DISPLAY_TYPE_QUAD,
+    DISPLAY_TYPE_DIAL, DISPLAY_TYPE_DIAL2, DISPLAY_TYPE_GAUGE, DISPLAY_TYPE_NUMBER, DISPLAY_TYPE_DUAL, DISPLAY_TYPE_QUAD,
     DISPLAY_TYPE_HEX, DISPLAY_TYPE_OCTO, DISPLAY_TYPE_GAUGE_NUMBER, DISPLAY_TYPE_GRAPH,
     DISPLAY_TYPE_COMPASS, DISPLAY_TYPE_POSITION, DISPLAY_TYPE_AIS, DISPLAY_TYPE_ATTITUDE,
     DISPLAY_TYPE_NAV, DISPLAY_TYPE_ANCHOR, DISPLAY_TYPE_WIND, DISPLAY_TYPE_NONE};
@@ -1431,6 +1434,44 @@ void handle_gauges_page() {
 
     // initScreenTab: no-op — fragment is now type-specific, no client-side toggle needed
     html += "function initScreenTab(s){};\n";
+
+    // dialDefaults: the Dial screen's "Use Defaults" button. Everything back
+    // to the defaults (dial_config_defaults_range), keeping the data field,
+    // label, decimals and, if valid, the minimum and maximum; the sectors are
+    // placed in that range.
+    {
+        DialConfig d;
+        dial_config_defaults_range(&d, 0.0f, 1.0f);     // sectors as fractions of the range
+        char js[1100];
+        int n = snprintf(js, sizeof(js),
+            "function dialDefaults(s){"
+            "var f=document.getElementById('calibrationForm');if(!f)return;"
+            "var g=function(k){return f.elements[k+'_'+s];};"
+            "var set=function(k,v){var e=g(k);if(!e)return;if(e.type==='checkbox')e.checked=!!v;else e.value=v;};"
+            "var lo=parseFloat(g('dial_min').value),hi=parseFloat(g('dial_max').value);"
+            "if(!(hi>lo)){lo=0;hi=100;set('dial_min',0);set('dial_max',100);}"
+            "var r=function(x){return parseFloat((lo+x*(hi-lo)).toPrecision(4));};"
+            "set('dial_amin',%d);set('dial_amax',%d);set('dial_azero','');set('dial_major',0);"
+            "set('dial_minor',%d);set('dial_sdp',%d);set('dial_vsize',%d);set('dial_hub',%d);"
+            "set('dial_smooth',%d);set('dial_fopa',%d);"
+            "var o=%d;[1,2,4,8,16,32,64].forEach(function(b){set('dial_opt_'+b,o&b);});"
+            "var c={bg:'%s',face:'%s',bezel:'%s',track:'%s',tick:'%s',needle:'%s',value:'%s',hubc:'%s'};"
+            "for(var k in c)set('dial_c'+k,c[k]);",
+            d.ang_min, d.ang_max, d.minor, d.scale_dp, d.value_size, d.hub_size, d.smoothing,
+            d.face_opa, d.opts, d.bg_color, d.face_color, d.bezel_color, d.track_color, d.tick_color,
+            d.needle_color, d.value_color, d.hub_color);
+        html += String(js);
+        html += "var sec=[";
+        for (int k = 0; k < DIAL_SECTORS; k++) {
+            snprintf(js, sizeof(js), "%s[%d,%.3f,%.3f,'%s']", k ? "," : "", (d.sector_on >> k) & 1,
+                     d.sector[k].from, d.sector[k].to, d.sector[k].color);
+            html += String(js);
+        }
+        (void)n;
+        html += "];sec.forEach(function(q,k){set('dial_son_'+k,q[0]);set('dial_sbuz_'+k,0);set('dial_sfrom_'+k,r(q[1]));"
+                "set('dial_sto_'+k,r(q[2]));set('dial_scol_'+k,q[3]);});"
+                "}\n";
+    }
 
     // toggleGaugeConfig — refetch fragment with new display type
     html += "function toggleGaugeConfig(screen){"
@@ -2092,6 +2133,27 @@ void handle_gauges_screen() {
             html += "</label></div>";
         }
     }
+    {
+        // Perspective grid on the ground
+        static const struct { uint8_t v; const char* name; } gridOpts[3] = {
+            {0, "Off"}, {NAV_GRID_ON, "Fixed"}, {NAV_GRID_ON | NAV_GRID_MOVE, "Moves with speed and heading"}};
+        const uint8_t g = (nc->nav_grid & NAV_GRID_ON) ? (nc->nav_grid & (NAV_GRID_ON | NAV_GRID_MOVE)) : 0;
+        html += "<div style='margin-bottom:4px;'><label>Ground Grid: <select name='nav_grid_" + String(s) + "'>";
+        for (const auto& o : gridOpts) {
+            html += "<option value='" + String(o.v) + "'";
+            if (g == o.v) html += " selected";
+            html += ">" + String(o.name) + "</option>";
+        }
+        html += "</select></label> <small style='color:#888'>faint perspective lines on the brown ground; "
+                "moving, they slide with the speed (over ground, else through the water) and turn with the heading</small></div>";
+        html += "<div style='margin-bottom:4px;display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center;'>"
+                "<label title='0 = the lines meet at one point on the horizon; higher = they meet above it, so they reach the horizon spread out'>"
+                "Perspective Spread: <input name='nav_gspread_" + String(s) + "' type='number' min='0' max='100' step='1' value='" +
+                String(nav_grid_spread_pct(nc)) + "' style='width:60px'> %</label>"
+                "<label title='100 = standard; smaller = more, closer lines'>Tile Size: <input name='nav_gtile_" + String(s) +
+                "' type='number' min='25' max='250' step='5' value='" + String(nav_grid_tile_pct(nc)) + "' style='width:60px'> %</label>"
+                "<small style='color:#888'>spread 0 = lines meet at one point on the horizon; higher = they reach the horizon spread out</small></div>";
+    }
     html += "<div style='display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;'>";
     html += "<button type='button' style='padding:6px 16px;' onclick=\"fetch('/api/imu_calibrate?s=" + String(s) + "',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Set Level</button>";
     html += "<button type='button' style='padding:6px 16px;' onclick=\"fetch('/api/imu_clear',{method:'POST'}).then(r=>r.text()).then(t=>alert(t))\">Clear Level</button>";
@@ -2158,11 +2220,12 @@ void handle_gauges_screen() {
                     if (nc->nav_graph_opts[k] & o.bit) html += " checked";
                     html += "> " + String(o.name) + "</label>";
                 }
-                // The stat shown at the bottom of the graph, in place of its axis
+                // The stat at the bottom of the tape (in place of the graph's
+                // bottom axis when the graph is on); shown with or without the graph
                 static const char* const statNames[NAV_STAT_COUNT] = {
                     "None", "Average", "Median", "Minimum", "Maximum", "Range (max - min)", "Standard deviation"};
                 const int st = nav_graph_stat(nc->nav_graph_opts[k]);
-                html += "<label title='over the graph time range, shown in place of the bottom axis'>Graph Stat: <select name='nav_gstat_" + id + "'>";
+                html += "<label title='over the time range, at the bottom of the tape (in place of the graph&#39;s bottom axis); shown with or without the graph'>Stat: <select name='nav_gstat_" + id + "'>";
                 for (int i = 0; i < NAV_STAT_COUNT; i++) {
                     html += "<option value='" + String(i) + "'";
                     if (st == i) html += " selected";
@@ -2170,7 +2233,7 @@ void handle_gauges_screen() {
                 }
                 html += "</select></label></div>";
             }
-            html += "<div style='margin-bottom:4px;'><label>Graph Time Range: <select name='nav_grange_" + id + "'>";
+            html += "<div style='margin-bottom:4px;'><label title='for the graph and the stat'>Time Range: <select name='nav_grange_" + id + "'>";
             {
                 static const char* const trNames[] = {"10 seconds","30 seconds","1 minute","5 minutes","10 minutes","30 minutes"};
                 uint8_t gr = nc->nav_graph_range[k] <= 5 ? nc->nav_graph_range[k] : GRAPH_TIME_1M;
@@ -2189,6 +2252,159 @@ void handle_gauges_screen() {
     html += "</div>";
     flushHtml();
     } // end displayType == DISPLAY_TYPE_NAV
+
+    // ── Dial gauge config ─────────────────────────────────────────────────
+    // One dial, or two side by side (Dual Dial): the second's fields end "_1"
+    if (dial_count(displayType) > 0) {
+    const int ndials = dial_count(displayType);
+    if (ndials == 2)
+        html += "<h4>Dual Dial Gauge Settings</h4><p style='color:#888;font-size:0.9em;margin:0 0 8px'>Two round gauges side by side, "
+                "each set up on its own below. The highest and lowest are since that dial's Reset button was pressed.</p>";
+    for (int u = 0; u < ndials; u++) {
+    // Never set up (e.g. just chosen): show the defaults, saved with the page
+    DialConfig d = *dial_cfg(&screen_configs[s], u);
+    if (d.magic != DIAL_MAGIC) dial_config_defaults(&d);
+    const String sid = u ? String(s) + "_1" : String(s);
+    auto num = [&](const char* name, float v, const char* w = "80px") {
+        char b[24];
+        snprintf(b, sizeof(b), "%g", v);
+        html += "<input name='" + String(name) + "_" + sid + "' type='number' step='any' value='" + String(b) +
+                "' style='width:" + String(w) + "'>";
+    };
+    auto col = [&](const char* name, const char* label, const char* v) {
+        html += "<label style='white-space:nowrap'>" + String(label) + " <input name='" + String(name) + "_" + sid +
+                "' type='color' value='" + String(v[0] ? v : "#FFFFFF") + "'></label>";
+    };
+    auto chk = [&](uint8_t bit, const char* label, const char* tip) {
+        html += "<label title='" + String(tip) + "'><input type='checkbox' name='dial_opt_" + String(bit) + "_" + sid +
+                "' value='1'" + String((d.opts & bit) ? " checked" : "") + "> " + String(label) + "</label>";
+    };
+    auto sel = [&](const char* name, int cur, const char* const* opts, int n, int first = 0) {
+        html += "<select name='" + String(name) + "_" + sid + "'>";
+        for (int i = 0; i < n; i++)
+            html += "<option value='" + String(first + i) + "'" + String(cur == first + i ? " selected" : "") + ">" +
+                    String(opts[i]) + "</option>";
+        html += "</select>";
+    };
+    const char* row = "<div style='margin-bottom:6px;display:flex;gap:6px 16px;flex-wrap:wrap;align-items:center;'>";
+
+    if (ndials == 2) {
+        html += "<div style='border-top:2px solid #cfd6e4;margin:" + String(u ? "18px" : "6px") + " 0 8px;padding-top:8px;'>"
+                "<h4 style='margin:0 0 6px;'>" + String(u ? "Right Dial" : "Left Dial") + "</h4></div>";
+    } else {
+        html += "<h4>Dial Gauge Settings</h4>";
+        html += "<p style='color:#888;font-size:0.9em;margin:0 0 8px'>A round gauge drawn on the screen: a scale with coloured sectors, "
+                "a needle, the value in the middle, and markers at the highest and lowest value since its Reset button was pressed. "
+                "<b>Use Defaults</b> sets everything to a good starting point (keeping the data field, label and range).</p>";
+    }
+    html += "<div style='margin-bottom:8px;'><label>Data Field: ";
+    n2k_select(html, String(u ? "dial2_path_" : "number_path_") + String(s), dial_path(&screen_configs[s], u));
+    html += "</label></div>";
+    html += "<div style='margin-bottom:8px;'><label>Display Label (override): "
+            "<input type='text' name='clabel_" + String(s) + "_" + String(u) + "' placeholder='e.g. G Load' value='";
+    html += label_attr(g_custom_labels[s * LABEL_SLOTS + u]);
+    html += "' style='width:40%;'></label> <small style='color:#888'>blank = the field's name</small></div>";
+    html += "<div style='margin-bottom:8px;'>"; decimals_select(html, s, u); html += "</div>";
+    html += "<div style='margin-bottom:12px;'><button type='button' class='tab-btn' style='padding:8px 18px;' onclick='dialDefaults(\"" + sid +
+            "\")'>Use Defaults</button> <small style='color:#888'>then Apply to see it</small></div>";
+    flushHtml();
+
+    // Scale
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Scale</h5>";
+    html += row; html += "<label>Minimum: "; num("dial_min", d.min); html += "</label><label>Maximum: "; num("dial_max", d.max);
+    html += "</label></div>";
+    html += row; html += "<label>Needle angle at minimum: "; num("dial_amin", d.ang_min, "70px");
+    html += "&deg;</label><label>at maximum: "; num("dial_amax", d.ang_max, "70px");
+    html += "&deg;</label><label title='where 0 sits, if 0 is on the scale: the scale is even from the minimum to 0 and from 0 to the maximum. Blank = one even scale'>at zero: "
+            "<input name='dial_azero_" + sid + "' type='number' step='1' value='" +
+            (d.ang_zero == DIAL_ANGLE_AUTO ? String("") : String(d.ang_zero)) + "' placeholder='even' style='width:70px'>&deg;</label></div>";
+    html += "<div style='margin:-2px 0 6px;'><small style='color:#888'>Angles in degrees: 0 = straight up, clockwise +, "
+            "e.g. -135 to 135 (a 270&deg; dial). Zero: blank for an even scale; set it to bend the scale through 0 "
+            "(e.g. a G meter, -2 to 4, with 1 at -90).</small></div>";
+    html += row; html += "<label title='0 = automatic'>Numbered tick every: "; num("dial_major", d.major);
+    html += "</label><label>Small ticks between: ";
+    {
+        static const char* const n10[10] = {"0","1","2","3","4","5","6","7","8","9"};
+        sel("dial_minor", d.minor > 9 ? 4 : d.minor, n10, 10);
+    }
+    html += "</label><label>Scale decimals: ";
+    {
+        static const char* const dps[6] = {"Automatic","0","1","2","3","4"};
+        sel("dial_sdp", d.scale_dp < 0 ? -1 : d.scale_dp, dps, 6, -1);
+    }
+    html += "</label>";
+    chk(DIAL_OPT_NUMBERS, "Numbers on the scale", "numbers at the numbered ticks");
+    html += "</div></div>";
+    flushHtml();
+
+    // Sectors
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Coloured Sectors</h5>";
+    for (int k = 0; k < DIAL_SECTORS; k++) {
+        const String id = String(k) + "_" + sid;
+        html += row;
+        html += "<label><input type='checkbox' name='dial_son_" + id + "' value='1'" +
+                String((d.sector_on & (1 << k)) ? " checked" : "") + "> Sector " + String(k + 1) + "</label>";
+        char b[24];
+        snprintf(b, sizeof(b), "%g", d.sector[k].from);
+        html += "<label>From: <input name='dial_sfrom_" + id + "' type='number' step='any' value='" + String(b) + "' style='width:80px'></label>";
+        snprintf(b, sizeof(b), "%g", d.sector[k].to);
+        html += "<label>To: <input name='dial_sto_" + id + "' type='number' step='any' value='" + String(b) + "' style='width:80px'></label>";
+        html += "<label>Color: <input name='dial_scol_" + id + "' type='color' value='" +
+                String(d.sector[k].color[0] ? d.sector[k].color : "#F5C400") + "'></label>";
+        html += "<label title='sound the buzzer while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
+                "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Buzzer</label></div>";
+    }
+    html += "<small style='color:#888'>Drawn on the scale's band; ticks in a sector take its colour. "
+            "Buzzer: sounds (repeating after the cooldown) while the value is in the sector, "
+            "as set by the Buzzer mode in Device Settings (Off / Global / Per-screen).</small></div>";
+    flushHtml();
+
+    // Needle and value
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Needle and Value</h5>";
+    html += row;
+    chk(DIAL_OPT_VALUE, "Value in the middle", "the reading in the disc at the centre");
+    chk(DIAL_OPT_UNIT, "Unit under it", "");
+    chk(DIAL_OPT_SECTOR_COL, "Value in its sector's colour", "the value takes the colour of the sector it is in");
+    chk(DIAL_OPT_LABEL, ndials == 2 ? "Field name (above)" : "Field name (top left)", "");
+    html += "</div>";
+    html += row; html += "<label>Value size: ";
+    { static const char* const vs[3] = {"Medium","Large","X-Large"}; sel("dial_vsize", d.value_size, vs, 3); }
+    html += "</label><label>Centre disc: ";
+    { static const char* const hs[3] = {"Small","Medium","Large"}; sel("dial_hub", d.hub_size, hs, 3); }
+    html += "</label><label title='the needle follows the value smoothly rather than jumping'>Needle smoothing: ";
+    { static const char* const sm[3] = {"Off","Light","Heavy"}; sel("dial_smooth", d.smoothing, sm, 3); }
+    html += "</label></div></div>";
+    flushHtml();
+
+    // Peaks
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Highest and Lowest</h5>";
+    html += row;
+    chk(DIAL_OPT_PEAK_MARKS, "Markers on the dial", "small pointers outside the dial at the highest and lowest value");
+    chk(DIAL_OPT_PEAK_TEXT, "Their values, with a round Reset button", "");
+    html += "<button type='button' style='padding:4px 12px;' onclick=\"fetch('/api/dial_reset?s=" + String(s) + "&u=" + String(u) +
+            "',{method:'POST'})\">Reset now</button></div>"
+            "<small style='color:#888'>Since the Reset button (on the screen or here) was last pressed, or the display started.</small></div>";
+    flushHtml();
+
+    // Colours
+    html += "<div class='icon-section' style='margin-bottom:12px;'><h5 style='margin:0 0 6px;'>Colours</h5>";
+    html += row;
+    if (u == 0) col("dial_cbg", ndials == 2 ? "Screen background" : "Background", d.bg_color);
+    col("dial_cface", "Face", d.face_color);
+    html += "<label>Face opacity: <input name='dial_fopa_" + sid + "' type='number' min='0' max='100' step='5' value='" +
+            String(d.face_opa > 100 ? 100 : d.face_opa) + "' style='width:60px'> %</label>";
+    col("dial_cbezel", "Rim", d.bezel_color);
+    col("dial_ctrack", "Scale band", d.track_color);
+    html += "</div>";
+    html += row;
+    col("dial_ctick", "Ticks and numbers", d.tick_color);
+    col("dial_cneedle", "Needle", d.needle_color);
+    col("dial_cvalue", "Value", d.value_color);
+    col("dial_chubc", "Centre disc", d.hub_color);
+    html += "</div></div>";
+    flushHtml();
+    } // each dial
+    } // end Dial / Dual Dial
 
     // ── Anchor Alarm config ───────────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_ANCHOR) {
@@ -2537,6 +2753,99 @@ void handle_save_gauges() {
                             strncpy(nc->nav_att_path[k], v.c_str(), 127);
                             nc->nav_att_path[k][127] = '\0';
                         }
+                        if (config_server.hasArg("nav_grid_" + String(s))) {   // ground grid
+                            int v = config_server.arg("nav_grid_" + String(s)).toInt();
+                            nc->nav_grid = (v & NAV_GRID_ON) ? (uint8_t)(v & (NAV_GRID_ON | NAV_GRID_MOVE)) : 0;
+                        }
+                        if (config_server.hasArg("nav_gspread_" + String(s))) {
+                            int v = config_server.arg("nav_gspread_" + String(s)).toInt();
+                            nc->nav_grid_spread = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v);
+                        }
+                        if (config_server.hasArg("nav_gtile_" + String(s))) {
+                            int v = config_server.arg("nav_gtile_" + String(s)).toInt();
+                            nc->nav_grid_tile = (uint8_t)(v < 25 ? 25 : v > 250 ? 250 : v);
+                        }
+                    }
+
+                    // Save Dial settings — only for Dial screens, and only if the
+                    // page had them (unticked boxes aren't sent: read as off)
+                    for (int u = 0; u < dial_count(screen_configs[s].display_type); u++) {
+                        const String sid = u ? String(s) + "_1" : String(s);
+                        if (!config_server.hasArg("dial_min_" + sid)) continue;
+                        DialConfig& d = *dial_cfg(&screen_configs[s], u);
+                        if (d.magic != DIAL_MAGIC) dial_config_defaults(&d);
+                        if (u == 1 && config_server.hasArg("dial2_path_" + String(s))) {
+                            String v = config_server.arg("dial2_path_" + String(s));
+                            v.trim();
+                            strncpy(screen_configs[s].dial2_path, v.c_str(), 127);
+                            screen_configs[s].dial2_path[127] = '\0';
+                        }
+                        auto arg = [&](const char* k) { return config_server.arg(String(k) + "_" + sid); };
+                        auto has = [&](const char* k) { return config_server.hasArg(String(k) + "_" + sid); };
+                        auto fnum = [&](const char* k, float def) {
+                            if (!has(k)) return def;
+                            String v = arg(k); v.trim();
+                            if (!v.length()) return def;
+                            float f = v.toFloat();
+                            return isfinite(f) ? f : def;
+                        };
+                        auto inum = [&](const char* k, int def, int lo, int hi) {
+                            if (!has(k)) return def;
+                            String v = arg(k); v.trim();
+                            if (!v.length()) return def;
+                            int i = v.toInt();
+                            return i < lo ? lo : i > hi ? hi : i;
+                        };
+                        auto colr = [&](const char* k, char* dst) {
+                            if (!has(k)) return;
+                            String v = arg(k);
+                            if (v.length() == 7 && v[0] == '#') { strncpy(dst, v.c_str(), 7); dst[7] = '\0'; }
+                        };
+                        float lo = fnum("dial_min", d.min), hi = fnum("dial_max", d.max);
+                        if (!(hi > lo)) hi = lo + 1.0f;               // keep the scale usable
+                        d.min = lo; d.max = hi;
+                        d.ang_min = (int16_t)inum("dial_amin", d.ang_min, -360, 360);
+                        d.ang_max = (int16_t)inum("dial_amax", d.ang_max, -360, 360);
+                        {   // blank = an even scale
+                            String z = arg("dial_azero"); z.trim();
+                            d.ang_zero = z.length() ? (int16_t)inum("dial_azero", 0, -360, 360) : (int16_t)DIAL_ANGLE_AUTO;
+                        }
+                        float major = fnum("dial_major", d.major);
+                        d.major = major > 0.0f ? major : 0.0f;
+                        d.minor = (uint8_t)inum("dial_minor", d.minor, 0, 9);
+                        d.scale_dp = (int8_t)inum("dial_sdp", d.scale_dp, -1, 4);
+                        d.value_size = (uint8_t)inum("dial_vsize", d.value_size, 0, 2);
+                        d.hub_size = (uint8_t)inum("dial_hub", d.hub_size, 0, 2);
+                        d.smoothing = (uint8_t)inum("dial_smooth", d.smoothing, 0, 2);
+                        d.face_opa = (uint8_t)inum("dial_fopa", d.face_opa, 0, 100);
+                        uint8_t opts = 0;
+                        for (uint8_t bit : {(uint8_t)DIAL_OPT_VALUE, (uint8_t)DIAL_OPT_UNIT, (uint8_t)DIAL_OPT_PEAK_MARKS,
+                                            (uint8_t)DIAL_OPT_PEAK_TEXT, (uint8_t)DIAL_OPT_SECTOR_COL,
+                                            (uint8_t)DIAL_OPT_NUMBERS, (uint8_t)DIAL_OPT_LABEL})
+                            if (config_server.hasArg("dial_opt_" + String(bit) + "_" + sid)) opts |= bit;
+                        d.opts = opts;
+                        d.sector_on = 0;
+                        d.sector_buz = 0;
+                        for (int k = 0; k < DIAL_SECTORS; k++) {
+                            const String id = String(k) + "_" + sid;
+                            if (config_server.hasArg("dial_son_" + id)) d.sector_on |= (uint8_t)(1 << k);
+                            if (config_server.hasArg("dial_sbuz_" + id)) d.sector_buz |= (uint8_t)(1 << k);
+                            String f = config_server.arg("dial_sfrom_" + id), t = config_server.arg("dial_sto_" + id);
+                            f.trim(); t.trim();
+                            if (f.length()) d.sector[k].from = f.toFloat();
+                            if (t.length()) d.sector[k].to = t.toFloat();
+                            String c = config_server.arg("dial_scol_" + id);
+                            if (c.length() == 7 && c[0] == '#') { strncpy(d.sector[k].color, c.c_str(), 7); d.sector[k].color[7] = '\0'; }
+                        }
+                        colr("dial_cbg", d.bg_color);
+                        colr("dial_cface", d.face_color);
+                        colr("dial_cbezel", d.bezel_color);
+                        colr("dial_ctrack", d.track_color);
+                        colr("dial_ctick", d.tick_color);
+                        colr("dial_cneedle", d.needle_color);
+                        colr("dial_cvalue", d.value_color);
+                        colr("dial_chubc", d.hub_color);
+                        d.magic = DIAL_MAGIC;
                     }
 
                     // Save Quad / Hex / Octo values — only for those screens (the
@@ -3156,6 +3465,7 @@ void handle_network_page() {
 // Returns false (with a message) if the WiFi gateway settings are incomplete.
 static bool read_n2k_source_args(N2kGwSettings& gw, String& problem) {
     String src = config_server.arg("src");
+    gw.off = src == "off";
     gw.demo = src == "demo";
     gw.use_wifi = src == "wifi";
     gw.format = (uint8_t)constrain(config_server.arg("fmt").toInt(), N2KGW_FMT_YDRAW, N2KGW_FMT_SEASMART);
@@ -3193,14 +3503,18 @@ void handle_data_page() {
         html += "<form method='POST' action='/save-n2k'>";
         html += "<div class='form-row'><label>Status:</label><span id='n2kstat' style='color:#888'>checking...</span></div>";
         html += "<div class='form-row'><label>Source:</label><select name='src' id='n2ksrc' onchange='n2kSrcChanged()'>"
-                "<option value='can'" + sel(!gw.use_wifi && !gw.demo) + ">CAN port (wired to the NMEA 2000 bus)</option>"
-                "<option value='wifi'" + sel(gw.use_wifi && !gw.demo) + ">WiFi gateway</option>"
-                "<option value='demo'" + sel(gw.demo) + ">Demonstration (synthetic data)</option></select></div>";
-        html += "<div id='n2kdemo' style='display:" + String(gw.demo ? "block" : "none") + "'>"
+                "<option value='off'" + sel(gw.off) + ">Off</option>"
+                "<option value='can'" + sel(!gw.off && !gw.use_wifi && !gw.demo) + ">CAN port (wired to the NMEA 2000 bus)</option>"
+                "<option value='wifi'" + sel(!gw.off && gw.use_wifi && !gw.demo) + ">WiFi gateway</option>"
+                "<option value='demo'" + sel(!gw.off && gw.demo) + ">Demonstration (synthetic data)</option></select></div>";
+        html += "<div id='n2koff' style='display:" + String(gw.off ? "block" : "none") + "'>"
+                "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>No NMEA 2000 data: the CAN port isn't opened and no gateway is used. "
+                "Fields from NMEA 2000 show -- ; NMEA 0183, I2C and Signal K data still work.</p></div>";
+        html += "<div id='n2kdemo' style='display:" + String(!gw.off && gw.demo ? "block" : "none") + "'>"
                 "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>Synthetic data from a twin-engine motor boat cruising in slow loops, "
                 "with realistic values for every NMEA 2000 PGN the display reads: engines, tanks, batteries, navigation, wind, "
                 "depth, temperatures and a few AIS targets.</p></div>";
-        html += "<div id='n2kgw' style='display:" + String(gw.use_wifi && !gw.demo ? "block" : "none") + "'>";
+        html += "<div id='n2kgw' style='display:" + String(!gw.off && gw.use_wifi && !gw.demo ? "block" : "none") + "'>";
         html += "<div class='form-row'><label>Gateway format:</label><select name='fmt'>";
         for (uint8_t f = N2KGW_FMT_YDRAW; f <= N2KGW_FMT_SEASMART; f++) {
             html += "<option value='" + String(f) + "'" + sel(gw.format == f) + ">" + n2k_gw_format_name(f) + "</option>";
@@ -3270,7 +3584,9 @@ void handle_data_page() {
             "function pollN2k(){"
               "fetch('/n2k-stats').then(function(r){return r.json();}).then(function(d){"
                 "var el=document.getElementById('n2kstat');"
-                "if(d.src==='demo'){"
+                "if(d.src==='off'){"
+                  "el.style.color='#888';el.style.fontWeight='normal';el.textContent='Off';"
+                "}else if(d.src==='demo'){"
                   "var ok=d.demo.indexOf('not running')<0;"
                   "el.style.color=ok?'#4a4':'#c80';el.style.fontWeight=ok?'bold':'normal';"
                   "el.textContent=d.demo;"
@@ -3292,6 +3608,7 @@ void handle_data_page() {
               "var v=document.getElementById('n2ksrc').value;"
               "document.getElementById('n2kgw').style.display=v==='wifi'?'block':'none';"
               "document.getElementById('n2kdemo').style.display=v==='demo'?'block':'none';"
+              "document.getElementById('n2koff').style.display=v==='off'?'block':'none';"
               "document.getElementById('n2khostrow').style.display=document.getElementById('n2kproto').value==='tcp'?'':'none';"
             "}"
             "n2kSrcChanged();"
@@ -3367,7 +3684,7 @@ void handle_save_n2k() {
         return;
     }
     n2k_gw_save(gw);
-    Serial.printf("[N2K] Saved: source=%s fmt=%u %s %s:%u\n", gw.demo ? "demo" : gw.use_wifi ? "wifi" : "can",
+    Serial.printf("[N2K] Saved: source=%s fmt=%u %s %s:%u\n", gw.off ? "off" : gw.demo ? "demo" : gw.use_wifi ? "wifi" : "can",
                   gw.format, gw.udp ? "UDP" : "TCP", gw.host.c_str(), gw.port);
     String html = "<html><head>";
     html += STYLE;
@@ -3828,7 +4145,9 @@ void setup_network() {
     });
     config_server.on("/n2k-stats", HTTP_GET, []() {
         String json = "{\"pgns\":" + String(get_n2k_msg_count());
-        if (n2k_demo_selected()) {
+        if (n2k_off_selected()) {
+            json += ",\"src\":\"off\"";
+        } else if (n2k_demo_selected()) {
             json += ",\"src\":\"demo\",\"demo\":\"" + json_escape(nmea_demo_n2k_status()) + "\"";
         } else if (n2k_gw_enabled()) {
             json += ",\"src\":\"wifi\",\"gw\":\"" + json_escape(n2k_gw_status()) + "\"";
@@ -3885,6 +4204,14 @@ void setup_network() {
     config_server.on("/api/imu_clear", HTTP_POST, []() {
         attitude_clear_calibration();
         config_server.send(200, "text/plain", "Level cleared — now using raw N2K attitude data.");
+    });
+    // Dial screen: start its highest / lowest again (only data; no LVGL)
+    config_server.on("/api/dial_reset", HTTP_POST, []() {
+        int s = config_server.hasArg("s") ? config_server.arg("s").toInt() : -1;
+        int u = config_server.hasArg("u") ? config_server.arg("u").toInt() : 0;
+        if (s < 0 || s >= NUM_SCREENS || u < 0 || u > 1) { config_server.send(400, "text/plain", "bad screen"); return; }
+        dial_peak_reset(s, u);
+        config_server.send(200, "text/plain", "ok");
     });
     config_server.begin();
     Serial.println("[WebServer] Configuration web UI started on port 80");
@@ -3953,6 +4280,13 @@ std::vector<String> get_signalk_paths_for_screen(int s) {
             break;
         case DISPLAY_TYPE_GAUGE_NUMBER:
             add(screen_configs[s].gauge_num_center_path);
+            break;
+        case DISPLAY_TYPE_DIAL:
+            add(screen_configs[s].number_path);
+            break;
+        case DISPLAY_TYPE_DIAL2:
+            add(screen_configs[s].number_path);
+            add(screen_configs[s].dial2_path);
             break;
         case DISPLAY_TYPE_GRAPH:
             add(screen_configs[s].number_path);  // primary series uses number_path

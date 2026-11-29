@@ -51,15 +51,24 @@
 #define LADDER_WIN   110     // ladder lines drawn within this distance of the centre
 #define ROLL_R       150     // roll scale radius
 #define AX           UI_PX_ASPECT_X
+// Perspective grid on the ground (nav_grid): square tiles, the eye one tile
+// above them
+#define GRID_TILE_M      10.0f   // moving: a tile is this many metres across at Tile Size 100 %
+                                 // (the eye stays this high, whatever the tile size)
+#define GRID_REDRAW_MS   100     // moving: redrawn at most this often for the grid alone
 
 // ── Tapes ────────────────────────────────────────────────────────────────
 #define TAPE_BOX_H   56      // readout box
 #define HDG_PPD      5.0f    // heading tape, pixels per degree
-// Heading trend vector (as on aircraft displays): a magenta bar from the
-// centre to where the heading will be in 6 s at the present rate of turn
+// Trend vectors (as on aircraft displays): a magenta bar along each tape's
+// scale, from the readout to where the value will be in 6 s at its present
+// rate of change
 #define TREND_S      6.0f    // seconds ahead
 #define TREND_TAU_S  1.5f    // smoothing of the rate (s)
-#define TREND_MIN    1.0f    // shorter than this (degrees): not shown
+#define TREND_MIN    1.0f    // heading: shorter than this (degrees): not shown
+#define TREND_MIN_PX 8       // side tapes: shorter than this (px): not shown (it would be
+                             // under the readout's point, and sensor noise would redraw the tape)
+static const lv_color_t TREND_COL = LV_COLOR_MAKE(0xFF, 0x00, 0xFF);
 
 // Set Level button: bottom middle of the attitude indicator (on the ground)
 #define SET_BTN_D      36
@@ -81,9 +90,18 @@ static const CornerSize CORNER_SIZES[3] = {
 
 static const lv_color_t SKY_COL   = LV_COLOR_MAKE(0x1E, 0x7C, 0xF0);
 static const lv_color_t GND_COL   = LV_COLOR_MAKE(0x7A, 0x46, 0x10);
+static const lv_color_t GRID_COL  = LV_COLOR_MAKE(0x94, 0x5E, 0x26);   // faint, on the ground
 static const lv_color_t TAPE_COL  = LV_COLOR_MAKE(0x50, 0x50, 0x50);
 static const lv_color_t DIM_COL   = LV_COLOR_MAKE(0xB0, 0xB0, 0xB0);
 static const lv_color_t AMBER_COL = LV_COLOR_MAKE(0xFF, 0xB0, 0x00);
+
+// A tape's rate of change, for its trend vector (zeroed = none yet)
+typedef struct {
+    float      rate;       // units/s, smoothed; NAN = not known
+    float      last;       // the reading it was last worked out from
+    uint32_t   last_ms;    // when; 0 = none
+    lv_coord_t px;         // the bar as drawn: px from the readout (+ = right / up), 0 = none
+} Trend;
 
 typedef struct {
     lv_obj_t* obj;
@@ -96,6 +114,7 @@ typedef struct {
     char  desc[40];
     lv_color_t color;
     lv_coord_t cy_off;     // side tapes: readout box centre, from the tape's top
+    Trend trend;
 } Tape;
 
 typedef struct {
@@ -131,11 +150,12 @@ typedef struct {
     bool  att_valid;
     Tape  tape[2];
     Tape  hdg;             // value in degrees; span unused
-    // Heading trend vector: the rate of turn, from the heading readings
-    float    hdg_rate;     // deg/s, smoothed (+ = to starboard); NAN = not known
-    float    hdg_last;     // the reading it was last worked out from
-    uint32_t hdg_last_ms;  // when; 0 = none
-    lv_coord_t trend_px;   // the bar as drawn: px from the centre (+ = right), 0 = none
+    // Ground grid that moves (NAV_GRID_MOVE): where the boat is within its
+    // tile (tiles east and north, 0..1) and which way it's heading
+    float    grid_e, grid_n, grid_hdg;
+    uint32_t grid_ms;      // last nav_display_set_motion; 0 = none
+    float    grid_drawn_e, grid_drawn_n, grid_drawn_hdg;   // as last drawn
+    uint32_t grid_drawn_ms;
     Field field[NAV_SMALL_FIELDS];   // see field_slot
     bool  created;
     uint32_t build_id;     // see nav_display_build_id
@@ -268,6 +288,36 @@ static float nice_ceil(float x) {
     return r * p;
 }
 
+// A tape's rate of change from its readings, for the trend vector (so the
+// bar ends where the tape is heading for). Readings often arrive less often
+// than this is called, so it's smoothed over ~TREND_TAU_S. wrap: degrees,
+// the shortest way round. A step bigger than `jump` (a change of source, a
+// value wrapping round) restarts it rather than showing a spike. Returns the
+// rate per second; NAN = no data.
+static float trend_update(Trend& tr, float v, bool fresh, bool wrap, float jump) {
+    const uint32_t now = millis();
+    if (!fresh) {
+        tr.rate = NAN;
+        tr.last_ms = 0;
+    } else if (!tr.last_ms || now - tr.last_ms > 3000) {   // first, or after a gap
+        tr.rate = 0.0f;
+        tr.last = v;
+        tr.last_ms = now;
+    } else if (now - tr.last_ms >= 50) {
+        float dt = (now - tr.last_ms) / 1000.0f;
+        float d = v - tr.last;
+        if (wrap) {
+            if (d > 180.0f) d -= 360.0f;
+            if (d < -180.0f) d += 360.0f;
+        }
+        if (!(fabsf(d) <= jump) || isnan(tr.rate)) tr.rate = 0.0f;
+        else tr.rate += (1.0f - expf(-dt / TREND_TAU_S)) * (d / dt - tr.rate);
+        tr.last = v;
+        tr.last_ms = now;
+    }
+    return tr.rate;
+}
+
 // Readout box: white outline, black inside. On a side tape it has a point
 // towards the tape's scale (tip_x; 0 = no point).
 static void readout_box(lv_draw_ctx_t* dc, lv_coord_t x1, lv_coord_t y1, lv_coord_t x2, lv_coord_t y2,
@@ -303,8 +353,97 @@ static void readout_text(lv_draw_ctx_t* dc, lv_coord_t x1, lv_coord_t x2, lv_coo
 }
 
 // ── Attitude indicator ───────────────────────────────────────────────────
+// Liang-Barsky: clip the segment p..q to |x| <= L, |y| <= L. False if none of it is inside.
+static bool clip_square(float& px, float& py, float& qx, float& qy, float L) {
+    float t0 = 0.0f, t1 = 1.0f;
+    const float dx = qx - px, dy = qy - py;
+    const float pp[4] = {-dx, dx, -dy, dy};
+    const float qq[4] = {px + L, L - px, py + L, L - py};
+    for (int i = 0; i < 4; i++) {
+        if (pp[i] == 0.0f) { if (qq[i] < 0.0f) return false; continue; }
+        float r = qq[i] / pp[i];
+        if (pp[i] < 0.0f) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else              { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    const float ax = px + t0 * dx, ay = py + t0 * dy;
+    qx = px + t1 * dx; qy = py + t1 * dy;
+    px = ax; py = ay;
+    return true;
+}
+
+// Perspective grid on the ground: a floor of square tiles seen from H tiles
+// above it, through a pinhole (so its straight lines stay straight). The grid
+// is fixed to the world: the boat is at (e, n) tiles east and north within its
+// tile, heading hdg degrees. A point f tiles ahead and r to starboard is
+// F*H/f below the vanishing line and F*r/f along it, F matching the pitch
+// ladder's scale near the horizon. With `spread` (px) the vanishing line is
+// that far above the horizon and the floor is cut off at the horizon: the
+// lines then reach it spread out instead of meeting at a point, and the
+// cross lines stay far enough apart to draw all the way up to it.
+// at() places a point in the rolled frame; w and h are the box in square px.
+template <typename At>
+static void draw_ground_grid(lv_draw_ctx_t* dc, At at, float hd, float w, float h,
+                             float e, float n, float hdg, float spread, float H) {
+    const float F = 57.29578f * PPD;
+    const float L = sqrtf(w * w + h * h) / 2.0f + 4.0f;     // the box, however it's rolled
+    const float vy = hd - spread;                           // the vanishing line
+    const float FMIN = F * H / (2.0f * L + spread);         // nearer than this: below the box
+    const float FMAX = spread > 0.5f ? F * H / spread : INFINITY;   // at the horizon
+    // How far out lines are drawn (tiles from the boat). Cross lines: until
+    // they'd be under 3 px apart, or reach the horizon. Lines running away:
+    // as far out as can be seen at that distance.
+    const float f_far = fminf(FMAX, sqrtf(F * H / 3.0f));
+    const float n_cross = f_far, n_lat = L * f_far / F;
+    const int N = (int)fminf(30.0f, ceilf(fmaxf(n_cross, n_lat)) + 1.0f);
+    const float sn = sinf(DEG2RAD(hdg)), cs = cosf(DEG2RAD(hdg));
+    for (int fam = 0; fam < 2; fam++) {                     // lines running north, then east
+        for (int i = -N; i <= N; i++) {
+            // A point on the line and its direction, east / north from the boat
+            float pe = fam == 0 ? i - e : -e, pn = fam == 0 ? -n : i - n;
+            float de = fam == 0 ? 0.0f : 1.0f, dn = fam == 0 ? 1.0f : 0.0f;
+            // ...as ahead (f) / to starboard (r)
+            float f0 = pe * sn + pn * cs, r0 = pe * cs - pn * sn;
+            float fd = de * sn + dn * cs, rd = de * cs - dn * sn;
+            if (fd < 0.0f) { fd = -fd; rd = -rd; }          // pointing ahead
+            // Out of range? (between the two limits as the line turns from
+            // across the view to along it)
+            float dist = fabsf(r0 * fd - f0 * rd);
+            if (dist > n_cross + (n_lat - n_cross) * fd * fd + 0.5f) continue;
+            float x1, y1, x2, y2;
+            if (fd < 1e-4f) {                               // across the view: level
+                if (f0 <= FMIN || f0 >= FMAX) continue;
+                x1 = -L; x2 = L;
+                y1 = y2 = vy + F * H / f0;
+            } else {
+                // From where it meets the horizon (or the vanishing point) to
+                // the nearest point drawn
+                if (isinf(FMAX)) { x1 = F * rd / fd; y1 = hd; }
+                else {
+                    float t = (FMAX - f0) / fd;
+                    x1 = F * (r0 + t * rd) / FMAX; y1 = hd;
+                }
+                float t = (FMIN - f0) / fd;
+                x2 = F * (r0 + t * rd) / FMIN; y2 = vy + F * H / FMIN;
+            }
+            if (!clip_square(x1, y1, x2, y2, L)) continue;
+            // In short pieces: LVGL's cost for a slanted line goes with the
+            // box around it
+            float len = sqrtf((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+            int pieces = (int)(len / 40.0f) + 1;
+            lv_point_t prev = at(x1, y1);
+            for (int k = 1; k <= pieces; k++) {
+                float u = (float)k / pieces;
+                lv_point_t p = at(x1 + u * (x2 - x1), y1 + u * (y2 - y1));
+                line(dc, prev, p, GRID_COL, 1);
+                prev = p;
+            }
+        }
+    }
+}
+
 static void adi_draw_cb(lv_event_t* e) {
-    NavScreen& n = nav[(int)(intptr_t)lv_event_get_user_data(e)];
+    const int scr = (int)(intptr_t)lv_event_get_user_data(e);
+    NavScreen& n = nav[scr];
     lv_obj_t* obj = lv_event_get_target(e);
     lv_draw_ctx_t* dc = lv_event_get_draw_ctx(e);
     lv_area_t a;
@@ -346,6 +485,22 @@ static void adi_draw_cb(lv_event_t* e) {
             }
         }
         if (cnt >= 3) poly(dc, out, (uint16_t)cnt, GND_COL);
+    }
+
+    // Perspective grid on the ground (nav_grid)
+    if (screen_configs[scr].nav_grid & NAV_GRID_ON) {
+        const bool moving = screen_configs[scr].nav_grid & NAV_GRID_MOVE;
+        // Spread: 100 % puts the vanishing line half the box's height above
+        // the horizon. Tile size: the eye is 1 standard tile up.
+        const float bh = (float)(a.y2 - a.y1 + 1);
+        draw_ground_grid(dc, at, hd, (float)(a.x2 - a.x1 + 1) / AX, bh,
+                         moving ? n.grid_e : 0.0f, moving ? n.grid_n : 0.0f, moving ? n.grid_hdg : 0.0f,
+                         nav_grid_spread_pct(&screen_configs[scr]) * bh / 200.0f,
+                         100.0f / nav_grid_tile_pct(&screen_configs[scr]));
+        n.grid_drawn_e = n.grid_e;
+        n.grid_drawn_n = n.grid_n;
+        n.grid_drawn_hdg = n.grid_hdg;
+        n.grid_drawn_ms = millis();
     }
 
     // Horizon
@@ -430,9 +585,76 @@ static void adi_draw_cb(lv_event_t* e) {
 
 // ── Side tapes ───────────────────────────────────────────────────────────
 
+// The tape's history is kept for its graph and for its stat (either may be
+// shown without the other)
+static bool tape_history_wanted(const ScreenConfig* c, int side) {
+    return c->nav_graph_on[side] || nav_graph_stat(c->nav_graph_opts[side]) != NAV_STAT_NONE;
+}
+
+// Decimals for the graph's labels and the stat: as the tape's value box
+// (format_value_text): the tape's Decimals setting, else whole percentages
+// or the field's usual decimals
+static int tape_decimals(int s, int side) {
+    const Tape& t = nav[s].tape[side];
+    int dp = screen_value_decimals(&screen_configs[s], side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE);
+    if (dp < 0) dp = strcmp(t.unit, "%") == 0 ? 0 : get_display_decimals(t.desc);
+    return dp;
+}
+
+// The tape's chosen stat over its history (the graph time range), one line
+// from ty between gx1 and gx2, drawn like the graph's axis labels: name
+// left, value right
+static void draw_tape_stat(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, lv_coord_t gx2,
+                           lv_coord_t ty) {
+    const int stat = nav_graph_stat(screen_configs[s].nav_graph_opts[side]);
+    if (!stat || gx2 - gx1 < 24) return;
+    const GraphHist& h = g_hist[s][side];
+    float vals[GRAPH_PTS];
+    int n = 0;
+    double sum = 0;
+    for (int i = 0; i < h.count; i++) {
+        float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
+        if (isfinite(v)) { vals[n++] = v; sum += v; }
+    }
+    char b[16] = "--";
+    if (n > 0) {
+        // Sorted copy (at most 100 values) for the median, min and max
+        for (int i = 1; i < n; i++) {
+            float x = vals[i];
+            int j = i - 1;
+            while (j >= 0 && vals[j] > x) { vals[j + 1] = vals[j]; j--; }
+            vals[j + 1] = x;
+        }
+        const double mean = sum / n;
+        float r;
+        switch (stat) {
+            case NAV_STAT_MEDIAN: r = (n % 2) ? vals[n / 2] : 0.5f * (vals[n / 2 - 1] + vals[n / 2]); break;
+            case NAV_STAT_MIN:    r = vals[0]; break;
+            case NAV_STAT_MAX:    r = vals[n - 1]; break;
+            case NAV_STAT_RANGE:  r = vals[n - 1] - vals[0]; break;
+            case NAV_STAT_SD: {
+                double ss = 0;
+                for (int i = 0; i < n; i++) ss += (vals[i] - mean) * (vals[i] - mean);
+                r = (float)sqrt(ss / n);
+                break;
+            }
+            default:              r = (float)mean; break;
+        }
+        snprintf(b, sizeof(b), "%.*f", tape_decimals(s, side), r);
+    }
+    static const char* const names[NAV_STAT_COUNT] = {"", "Avg", "Med", "Min", "Max", "Range", "SD"};
+    // The value gets the room it needs; the name what's left ("..." if short)
+    lv_coord_t vw = LV_MIN(text_w(b, &inter_16), gx2 - gx1);
+    text(dc, gx2 - vw, ty, gx2, b, &inter_16, DIM_COL, LV_TEXT_ALIGN_RIGHT);
+    char nm[8];
+    fit_ellipsis(nm, sizeof(nm), names[stat], &inter_16, gx2 - gx1 - vw - 4);
+    if (nm[0]) text(dc, gx1, ty, gx2 - vw - 4, nm, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
+}
+
 // Waterfall graph of a tape's history between x gx1..gx2, y y1..y2: newest
 // at the top, oldest at the bottom, value across (auto-scaled; the range is
-// marked on a small axis at the top and the bottom)
+// marked on a small axis at the top and the bottom, or the stat if one is
+// chosen in place of the bottom one)
 static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, lv_coord_t gx2,
                             lv_coord_t y1, lv_coord_t y2) {
     if (gx2 - gx1 < 24 || y2 - y1 < 80) return;
@@ -456,11 +678,7 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
 
     // Background, axes and their end values
     fill(dc, gx1, ay1, gx2, ay2, lv_color_black(), LV_OPA_20);
-    // Same decimals as the tape's value box (format_value_text): the tape's
-    // Decimals setting, else whole percentages or the field's usual decimals
-    const Tape& t = nav[s].tape[side];
-    int dp = screen_value_decimals(&screen_configs[s], side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE);
-    if (dp < 0) dp = strcmp(t.unit, "%") == 0 ? 0 : get_display_decimals(t.desc);
+    const int dp = tape_decimals(s, side);
     char blo[16], bhi[16];
     snprintf(blo, sizeof(blo), "%.*f", dp, lo);
     snprintf(bhi, sizeof(bhi), "%.*f", dp, hi);
@@ -506,57 +724,14 @@ static void draw_tape_graph(lv_draw_ctx_t* dc, int s, int side, lv_coord_t gx1, 
         have = true;
     }
 
-    // The chosen stat over what the graph shows (its time range), where the
-    // bottom axis labels would be and drawn like them: name left, value right
-    if (stat) {
-        float vals[GRAPH_PTS];
-        int n = 0;
-        double sum = 0;
-        for (int i = 0; i < h.count; i++) {
-            float v = h.v[(h.head + GRAPH_PTS - i) % GRAPH_PTS];
-            if (isfinite(v)) { vals[n++] = v; sum += v; }
-        }
-        char b[16] = "--";
-        if (n > 0) {
-            // Sorted copy (at most 100 values) for the median, min and max
-            for (int i = 1; i < n; i++) {
-                float x = vals[i];
-                int j = i - 1;
-                while (j >= 0 && vals[j] > x) { vals[j + 1] = vals[j]; j--; }
-                vals[j + 1] = x;
-            }
-            const double mean = sum / n;
-            float r;
-            switch (stat) {
-                case NAV_STAT_MEDIAN: r = (n % 2) ? vals[n / 2] : 0.5f * (vals[n / 2 - 1] + vals[n / 2]); break;
-                case NAV_STAT_MIN:    r = vals[0]; break;
-                case NAV_STAT_MAX:    r = vals[n - 1]; break;
-                case NAV_STAT_RANGE:  r = vals[n - 1] - vals[0]; break;
-                case NAV_STAT_SD: {
-                    double ss = 0;
-                    for (int i = 0; i < n; i++) ss += (vals[i] - mean) * (vals[i] - mean);
-                    r = (float)sqrt(ss / n);
-                    break;
-                }
-                default:              r = (float)mean; break;
-            }
-            snprintf(b, sizeof(b), "%.*f", dp, r);
-        }
-        static const char* const names[NAV_STAT_COUNT] = {"", "Avg", "Med", "Min", "Max", "Range", "SD"};
-        // The value gets the room it needs; the name what's left ("..." if short)
-        const lv_coord_t ty = ay2 + 1;
-        lv_coord_t vw = LV_MIN(text_w(b, &inter_16), gx2 - gx1);
-        text(dc, gx2 - vw, ty, gx2, b, &inter_16, DIM_COL, LV_TEXT_ALIGN_RIGHT);
-        char nm[8];
-        fit_ellipsis(nm, sizeof(nm), names[stat], &inter_16, gx2 - gx1 - vw - 4);
-        if (nm[0]) text(dc, gx1, ty, gx2 - vw - 4, nm, &inter_16, DIM_COL, LV_TEXT_ALIGN_LEFT);
-    }
+    // The stat where the bottom axis labels would be
+    if (stat) draw_tape_stat(dc, s, side, gx1, gx2, ay2 + 1);
 }
 
 extern "C" void nav_graph_sample(int s, int side, float value) {
     if (s < 0 || s >= NUM_SCREENS || side < 0 || side > 1) return;
     ScreenConfig* c = &screen_configs[s];
-    if (!c->nav_graph_on[side]) return;
+    if (!tape_history_wanted(c, side)) return;
     GraphHist& h = g_hist[s][side];
     uint32_t sig = graph_sig(s, side);
     if (sig != h.sig) { memset(&h, 0, sizeof(h)); h.sig = sig; }   // field or range changed
@@ -595,10 +770,12 @@ static void tape_draw_cb(lv_event_t* e) {
     long i1 = (long)ceilf(v_top / minor) + 1;
     if (i1 - i0 > 100) i1 = i0 + 100;             // can't happen (tape <= 2.3 x TAPE_H); just in case
 
-    // Graph behind the tape (if on): from the screen edge to where the scale's
-    // numbers start, so it doesn't run under them
+    // Graph behind the tape and/or its stat (each if on): from the screen edge
+    // to where the scale's numbers start, so they don't run under them. The
+    // stat without the graph goes where it would be with it: at the bottom.
     const int scr = code >> 1;
-    if (screen_configs[scr].nav_graph_on[side]) {
+    const bool graph_on = screen_configs[scr].nav_graph_on[side];
+    if (tape_history_wanted(&screen_configs[scr], side)) {
         lv_coord_t lbl_w = 0;
         for (long i = i0; i <= i1; i++) {
             if (i % 2) continue;
@@ -610,8 +787,18 @@ static void tape_draw_cb(lv_event_t* e) {
             lbl_w = LV_MAX(lbl_w, text_w(buf, &inter_24));
         }
         const lv_coord_t numbers = 16 + 6 + lbl_w + 6;   // ticks, gap, numbers, gap
-        if (side == 0) draw_tape_graph(dc, scr, side, a.x1 + 4, a.x2 - numbers, a.y1 + 22, a.y2 - 2);
-        else           draw_tape_graph(dc, scr, side, a.x1 + numbers, a.x2 - 4, a.y1 + 22, a.y2 - 2);
+        const lv_coord_t gx1 = side == 0 ? a.x1 + 4 : a.x1 + numbers;
+        const lv_coord_t gx2 = side == 0 ? a.x2 - numbers : a.x2 - 4;
+        if (graph_on) draw_tape_graph(dc, scr, side, gx1, gx2, a.y1 + 22, a.y2 - 2);
+        else          draw_tape_stat(dc, scr, side, gx1, gx2, a.y2 - 20);
+    }
+
+    // Trend vector, under the ticks and figures: along the scale edge, from
+    // the readout's point to where the value will be in 6 s
+    if (t.trend.px) {
+        lv_coord_t ty = cy - t.trend.px;
+        lv_coord_t tx1 = side == 0 ? a.x2 - 10 : a.x1 + 3;
+        fill(dc, tx1, LV_MIN(cy, ty), tx1 + 7, LV_MAX(cy, ty), TREND_COL);
     }
 
     for (long i = i0; i <= i1; i++) {
@@ -659,9 +846,8 @@ static void hdg_draw_cb(lv_event_t* e) {
 
     // Trend vector, under the ticks and figures: where the heading will be
     // in 6 s (nav_display_set_heading works out its length)
-    if (n.trend_px) {
-        static const lv_color_t TREND_COL = LV_COLOR_MAKE(0xFF, 0x00, 0xFF);
-        lv_coord_t tx = cx + n.trend_px;
+    if (t.trend.px) {
+        lv_coord_t tx = cx + t.trend.px;
         fill(dc, LV_MIN(cx, tx), a.y1 + 3, LV_MAX(cx, tx), a.y1 + 10, TREND_COL);
     }
 
@@ -1089,9 +1275,6 @@ extern "C" void nav_display_create(int s) {
     static uint32_t builds = 0;
     n.build_id = ++builds;
     n.att_valid = false;
-    n.hdg_rate = NAN;
-    n.hdg_last_ms = 0;
-    n.trend_px = 0;
     n.created = true;
     Serial.printf("[NAV] Created on screen %d\n", s);
 }
@@ -1145,6 +1328,18 @@ extern "C" void nav_display_set_tape(int s, int side, float value, float range,
     }
     if (fresh != t.fresh) { t.fresh = fresh; changed = true; }
 
+    // Trend vector, up for rising. A step of more than the tape's span (a
+    // change of source; an angle wrapping round) restarts it.
+    const float rate = trend_update(t.trend, value, fresh, false, t.span);
+    lv_coord_t px = 0;
+    if (!isnan(rate)) {
+        const float up = t.cy_off - 24.0f;                                // to the label row
+        const float down = lv_obj_get_height(t.obj) - t.cy_off - 4.0f;    // to the bottom
+        float p = fmaxf(-down, fminf(up, rate * TREND_S * TAPE_H / t.span));
+        if (fabsf(p) >= TREND_MIN_PX) px = (lv_coord_t)lroundf(p);
+    }
+    if (px != t.trend.px) { t.trend.px = px; changed = true; }
+
     char buf[24];
     if (text) copy_str(buf, sizeof(buf), text);
     else format_value_text(buf, sizeof(buf), value, unit, desc,
@@ -1153,6 +1348,36 @@ extern "C" void nav_display_set_tape(int s, int side, float value, float range,
     if (strcmp(unit ? unit : "", t.unit)) { copy_str(t.unit, sizeof(t.unit), unit); changed = true; }
     if (strcmp(desc ? desc : "", t.desc)) { copy_str(t.desc, sizeof(t.desc), desc); changed = true; }
     if (changed) lv_obj_invalidate(t.obj);
+}
+
+extern "C" void nav_display_set_motion(int s, float speed_mps, float heading_deg) {
+    if (s < 0 || s >= NUM_SCREENS || !nav[s].created) return;
+    NavScreen& n = nav[s];
+    if ((screen_configs[s].nav_grid & (NAV_GRID_ON | NAV_GRID_MOVE)) != (NAV_GRID_ON | NAV_GRID_MOVE)) return;
+    // The heading tape's heading if it has one (the screen's chosen source)
+    if (n.hdg.obj && n.hdg.fresh) heading_deg = n.hdg.value;
+    if (!isnan(heading_deg)) n.grid_hdg = heading_deg;
+    const uint32_t now = millis();
+    float dt = n.grid_ms ? (now - n.grid_ms) / 1000.0f : 0.0f;
+    if (dt > 0.5f) dt = 0.0f;                   // after a gap: don't jump
+    n.grid_ms = now;
+    if (!isnan(speed_mps) && speed_mps > 0.0f && dt > 0.0f) {
+        float d = speed_mps * dt / (GRID_TILE_M * nav_grid_tile_pct(&screen_configs[s]) / 100.0f);   // tiles moved
+        n.grid_e += d * sinf(DEG2RAD(n.grid_hdg));
+        n.grid_n += d * cosf(DEG2RAD(n.grid_hdg));
+        n.grid_e -= floorf(n.grid_e);           // only the place within the tile matters
+        n.grid_n -= floorf(n.grid_n);
+    }
+    // Redraw once it has moved about a pixel near the bottom of the box (but
+    // not more often than GRID_REDRAW_MS: the indicator is the biggest thing
+    // on the screen to redraw)
+    if (now - n.grid_drawn_ms < GRID_REDRAW_MS) return;
+    float de = fabsf(n.grid_e - n.grid_drawn_e), dn = fabsf(n.grid_n - n.grid_drawn_n);
+    if (de > 0.5f) de = 1.0f - de;             // across the tile's edge
+    if (dn > 0.5f) dn = 1.0f - dn;
+    float dh = fabsf(n.grid_hdg - n.grid_drawn_hdg);
+    if (dh > 180.0f) dh = 360.0f - dh;
+    if (de + dn >= 0.003f || dh >= 0.2f) lv_obj_invalidate(n.adi);
 }
 
 extern "C" void nav_display_set_heading(int s, float heading_deg, const char* desc) {
@@ -1185,35 +1410,14 @@ extern "C" void nav_display_set_heading(int s, float heading_deg, const char* de
         copy_str(buf, sizeof(buf), "--");
     }
 
-    // Rate of turn for the trend vector, from the change in heading (so the
-    // bar ends where this tape's heading is heading for). Readings often
-    // arrive less often than this is called, so it's smoothed over ~1.5 s.
-    NavScreen& n = nav[s];
-    const uint32_t now = millis();
-    if (!fresh) {
-        n.hdg_rate = NAN;
-        n.hdg_last_ms = 0;
-    } else if (!n.hdg_last_ms || now - n.hdg_last_ms > 3000) {   // first, or after a gap
-        n.hdg_rate = 0.0f;
-        n.hdg_last = heading_deg;
-        n.hdg_last_ms = now;
-    } else if (now - n.hdg_last_ms >= 50) {
-        float dt = (now - n.hdg_last_ms) / 1000.0f;
-        float d = heading_deg - n.hdg_last;
-        if (d > 180.0f) d -= 360.0f;
-        if (d < -180.0f) d += 360.0f;
-        float k = 1.0f - expf(-dt / TREND_TAU_S);
-        if (isnan(n.hdg_rate)) n.hdg_rate = 0.0f;
-        n.hdg_rate += k * (d / dt - n.hdg_rate);
-        n.hdg_last = heading_deg;
-        n.hdg_last_ms = now;
-    }
+    // Trend vector: the rate of turn (+ = to starboard)
+    const float rate = trend_update(t.trend, heading_deg, fresh, true, INFINITY);
     lv_coord_t px = 0;
-    if (!isnan(n.hdg_rate) && fabsf(n.hdg_rate * TREND_S) >= TREND_MIN) {
+    if (!isnan(rate) && fabsf(rate * TREND_S) >= TREND_MIN) {
         const float max_px = lv_obj_get_width(t.obj) / 2.0f - 4.0f;   // to the tape's edge at most
-        px = (lv_coord_t)lroundf(fmaxf(-max_px, fminf(max_px, n.hdg_rate * TREND_S * HDG_PPD)));
+        px = (lv_coord_t)lroundf(fmaxf(-max_px, fminf(max_px, rate * TREND_S * HDG_PPD)));
     }
-    if (px != n.trend_px) { n.trend_px = px; changed = true; }
+    if (px != t.trend.px) { t.trend.px = px; changed = true; }
 
     if (fresh != t.fresh) { t.fresh = fresh; changed = true; }
     if (strcmp(buf, t.text)) { copy_str(t.text, sizeof(t.text), buf); changed = true; }

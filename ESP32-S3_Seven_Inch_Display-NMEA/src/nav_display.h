@@ -40,11 +40,17 @@ void nav_display_set_tape(int screen_num, int side, float value, float range,
 // data. Returns 1 if either has data.
 int nav_read_attitude(int screen_num, float* pitch_deg, float* roll_deg);
 
-// Waterfall graph behind a side tape (nav_graph_on): a sample of that tape's
-// value (NAN = no data). Call often (e.g. every 100 ms) for every Navigation
-// screen, shown or not; a sample is kept only every time range / 100, so
-// the graph has history when the screen is shown.
+// Waterfall graph behind a side tape (nav_graph_on) and/or its stat
+// (nav_graph_stat): a sample of that tape's value (NAN = no data). Call
+// often (e.g. every 100 ms) for every Navigation screen, shown or not; a
+// sample is kept only every time range / 100, so there's history when the
+// screen is shown.
 void nav_graph_sample(int screen_num, int side, float value);
+
+// The boat's speed (m/s) and heading (degrees), for a ground grid that moves
+// (NAV_GRID_MOVE); NAN = not known. The heading tape's heading is used in
+// place of heading_deg when it has one. Call often while the screen is shown.
+void nav_display_set_motion(int screen_num, float speed_mps, float heading_deg);
 
 // Heading tape, degrees (NAN = no data)
 void nav_display_set_heading(int screen_num, float heading_deg, const char* desc);

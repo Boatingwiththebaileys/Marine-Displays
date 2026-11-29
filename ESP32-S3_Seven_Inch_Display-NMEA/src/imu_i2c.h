@@ -60,6 +60,9 @@ bool imu_decimals_for_label(const char* label, uint8_t* decimals);
 const char* imu_abbrev_for_label(const char* label);
 const char* imu_sensor_name();                   // for the dropdown group: "ICM20948"
 int imu_angle_kind(int id);                      // DataAngleKind (nmea2000_config.h)
+// G meter fields (G Load, G Load Max / Min): start the max and min again
+// from the present reading (the Data Setup page's button)
+void imu_g_reset();
 
 // ── Data Setup page ──────────────────────────────────────────────────────
 void imu_settings_html(String& html);            // the "I2C" section, with its script

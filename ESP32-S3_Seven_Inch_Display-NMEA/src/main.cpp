@@ -33,6 +33,7 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #include "dual_number_display.h"
 #include "multi_value_display.h"
 #include "nav_display.h"
+#include "dial_display.h"
 #include "value_label.h"   // format_value_text
 #include "screen_sources.h"
 #include "nmea0183_fields.h"
@@ -792,6 +793,19 @@ static void update_nav_display_for_screen(int screen_idx) {
             }
         }
     }
+
+    // Ground grid that moves: speed over ground, else through the water
+    // (both m/s); heading (degrees as received), else course over ground.
+    // nav_display uses the heading tape's own heading when it has one.
+    if ((cfg->nav_grid & (NAV_GRID_ON | NAV_GRID_MOVE)) == (NAV_GRID_ON | NAV_GRID_MOVE)) {
+        static const String SOG = String((int)N2K_SOG), STW = String((int)N2K_SPEED_WATER);
+        static const String HDG = String((int)N2K_HEADING), COG = String((int)N2K_COG);
+        float spd = get_fresh_value_by_path(SOG, NAV_STALE_MS);
+        if (isnan(spd)) spd = get_fresh_value_by_path(STW, NAV_STALE_MS);
+        float hdg = get_fresh_value_by_path(HDG, NAV_STALE_MS);
+        if (isnan(hdg)) hdg = get_fresh_value_by_path(COG, NAV_STALE_MS);
+        nav_display_set_motion(screen_idx, spd, hdg);
+    }
 }
 
 // Update gauge+number display for the active screen using live Signal K sensor values
@@ -906,6 +920,50 @@ static void update_graph_display_for_screen(int screen_num) {
     graph_display_update(s, in[0], in[1]);
 }
 
+// Dial screens: dial u (0 = the only / left one, 1 = right) is dial_path(),
+// value slot u (its label and decimals). Data older than 5 s shows as none;
+// the needle stays where it was.
+static float dial_value(int s, int u) {
+    String path = dial_path(&screen_configs[s], u);
+    if (path.length() == 0 || path == "0") return NAN;
+    float v = get_fresh_value_by_path(path, NAV_STALE_MS);
+    if (!isnan(v)) {
+        String u = field_si_unit(path);
+        v = level_adjust(path, convert_unit(v, u, path, u));
+    }
+    return v;
+}
+
+static void update_dial_display_for_screen(int s) {
+    for (int u = 0; u < dial_count(screen_configs[s].display_type); u++) {
+    String path = dial_path(&screen_configs[s], u);
+    char txt[24];
+    String unit, desc;
+    field_display(s, u, path, NAV_STALE_MS, txt, sizeof(txt), unit, desc);
+    if (path.length() == 0 || path == "0") desc = "";
+    const float v = dial_value(s, u);
+    dial_display_update(s, u, v, txt, unit.c_str(), desc.c_str());
+
+    // Buzzer while the value is in a sector with its buzzer on (Global mode
+    // also checks the screens not shown, in the loop)
+    const int sec = dial_alarm_sector(dial_cfg(&screen_configs[s], u), v);
+    if (sec >= 0 && buzzer_mode != 0) {
+        extern uint16_t buzzer_cooldown_sec;
+        const unsigned long cooldown_ms = (unsigned long)buzzer_cooldown_sec * 1000UL;
+        const unsigned long now = millis();
+        if (first_run_buzzer || now - last_buzzer_time > cooldown_ms) {
+            if (now - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
+                Serial.printf("[ALARM] screen=%d dial %d=%.2f in sector %d\n", s, u + 1, v, sec + 1);
+                last_alarm_log_time = now;
+            }
+            trigger_buzzer_alert();
+            last_buzzer_time = now;
+            first_run_buzzer = false;
+        }
+    }
+    }
+}
+
 // Update both needles for the active screen using live Signal K sensor values
 // ── Data sources of the Wind, AIS, Position, Anchor and Attitude screens ──
 // (see screen_sources.h)
@@ -959,6 +1017,9 @@ extern "C" void update_needles_for_screen(int screen_num) {
         return;   // screen switched off
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_NAV) {
         update_nav_display_for_screen(screen_idx);
+        return;
+    } else if (IS_DIAL_TYPE(screen_configs[screen_idx].display_type)) {
+        update_dial_display_for_screen(screen_idx);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
         // Gauge+Number display mode - show gauge on top, number in center
@@ -1723,13 +1784,18 @@ void loop() {
 
             update_needles_for_screen(current_screen);
             
+            // Dial screens: their highest / lowest, shown or not
+            for (int ds = 0; ds < NUM_SCREENS; ds++)
+                for (int du = 0; du < dial_count(screen_configs[ds].display_type); du++)
+                    dial_peak_sample(ds, du, dial_value(ds, du));
+
             // Navigation tape graphs: a sample for each, shown or not
             // (nav_display.cpp keeps it only as often as its time range needs)
             for (int ns = 0; ns < NUM_SCREENS; ns++) {
                 ScreenConfig* nc = &screen_configs[ns];
                 if (nc->display_type != DISPLAY_TYPE_NAV) continue;
                 for (int side = 0; side < 2; side++) {
-                    if (!nc->nav_graph_on[side]) continue;
+                    if (!nc->nav_graph_on[side] && !nav_graph_stat(nc->nav_graph_opts[side])) continue;
                     String p = String(nav_field_path(nc, side == 0 ? NAV_LEFT_TAPE : NAV_RIGHT_TAPE));
                     p.trim();
                     float v = NAN;
@@ -1966,6 +2032,12 @@ void loop() {
                                     first_run_buzzer = false; fired = true;
                                 }
                             }
+                        }
+                        // Dial: a sector with its buzzer on
+                        for (int du = 0; !fired && du < dial_count(screen_configs[s].display_type); du++) {
+                            if (dial_alarm_sector(dial_cfg(&screen_configs[s], du), dial_value(s, du)) < 0) continue;
+                            trigger_buzzer_alert(); last_buzzer_time = now;
+                            first_run_buzzer = false; fired = true;
                         }
                         // Check gauge+number center alarm: min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
                         if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
