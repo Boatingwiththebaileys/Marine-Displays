@@ -23,6 +23,7 @@
 #include "imu_i2c.h"               // I2C sensor: fields in the dropdowns, Data Setup section
 #include "nav_display.h"           // nav_read_attitude (Set Level)
 #include "dial_display.h"          // dial_peak_reset
+#include "config_backup.h"         // /backup: save / load the whole configuration
 #include "screen_sources.h"        // data sources of the Wind / AIS / Position / Anchor / Attitude screens
 #include <algorithm>
 #include "nmea2000_config.h"
@@ -3275,6 +3276,7 @@ void handle_root() {
     html += "<button class='tab-btn' onclick=\"location.href='/needles'\">Needles</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/assets'\">Assets</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/device'\">Device Setup</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/backup'\">Backup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/update'\">Firmware Update</button>";
     html += "</div>"; // root-actions
     html += "<div style='text-align:center;margin-top:18px;font-size:0.8em;color:#888;'>Firmware: " + String(FW_VERSION) + "</div>";
@@ -4138,6 +4140,7 @@ void setup_network() {
     config_server.on("/save-n2k", HTTP_POST, handle_save_n2k);
     config_server.on("/save-0183", HTTP_POST, handle_save_0183);
     imu_register_routes(config_server);       // /save-i2c, /i2c/status
+    config_backup_register_routes(config_server);   // /backup, /config/export, /config/import
     config_server.on("/nmea0183/log", HTTP_GET, []() {
         uint32_t since = config_server.hasArg("since") ? (uint32_t)strtoul(config_server.arg("since").c_str(), nullptr, 10) : 0;
         config_server.sendHeader("Cache-Control", "no-store");

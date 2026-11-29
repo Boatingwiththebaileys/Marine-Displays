@@ -34,6 +34,7 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #include "multi_value_display.h"
 #include "nav_display.h"
 #include "dial_display.h"
+#include "config_backup.h"
 #include "value_label.h"   // format_value_text
 #include "screen_sources.h"
 #include "nmea0183_fields.h"
@@ -1599,6 +1600,7 @@ void setup() {
 
 void loop() {
     config_server.handleClient();
+    config_backup_loop();      // restarts after a configuration was loaded from a file
     // I2C motion sensor: here, before the early returns below, so it keeps
     // reading while the settings page is open (its live readout uses it).
     // Same task as the touch screen and IO expander, which share the bus.
