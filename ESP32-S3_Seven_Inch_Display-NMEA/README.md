@@ -23,13 +23,21 @@ Differences from the 4 inch board:
 - **Navigation** — an aircraft-style instrument page.
 - **Dial Gauges** — general-purpose round gauges, one or two side by side.
 - **Hex (6) and Octo (8) value screens** — new displays for six or eight data fields. 
-- **Graph screen** — rebuilt with eparate left and right value axes with their own scales
+- **Graph screen** — rebuilt with separate left and right value axes with their own scales
+
+**Navigation Display**
+
+![Navigation Display](navigation-display.jpg)
+
+**Dial Gauge Display**
+
+![Dial Gauge Display](dial-gauge-display.jpg)
 
 ### New Data sources
 
 - **Data Setup page** — a new web page to configure NMEA 2000, NMEA 0183 and I2C source settings
 - **NMEA 2000** — added synthetic data for demonstration 
-- **NMEA 0183** — added a new NMEA01833 data source accepting 29 sentence types from the onboard RS485 interface (UART1, RX GPIO15, TX GPIO16). Note this expects differential signal (i.e. NMEA0183 over RS422)
+- **NMEA 0183** — added a new NMEA0183 data source accepting 29 sentence types from the onboard RS485 interface (UART1, RX GPIO15, TX GPIO16). Note this expects differential signal (i.e. NMEA0183 over RS422)
 - **ICM-20948 motion sensor** — A [9-degree-of-freedom IMU from Adafruit](https://www.adafruit.com/product/4554) is added on the touch screen's I2C bus as a demo sensor. Madgwick sensor fusion gives heading, pitch, roll and rate of turn, and includes level and compass calibration pages.
 - **Demonstration data for every source** A simulated twin-engine boat feeds synthetic NMEA 2000, NMEA 0183 and I2C for setup and testing. 
 
