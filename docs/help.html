@@ -197,7 +197,7 @@
       <li>They can also show <b>text</b> from Signal K, such as an engine's state ("running") or an autopilot mode. Long text drops to a smaller font so it fits, and is cut short with ".." if it still doesn't.</li>
       <li>The time and date can be shown: on Signal K use <code>navigation.datetime</code>; on NMEA 2000 choose <b>Time (UTC)</b> or <b>Date (UTC)</b>.</li>
       <li>Wind angles show which side the wind is on, e.g. <b>45° P</b> or <b>45° S</b>.</li>
-      <li><b>--</b> means there's no data for that value yet, or the path is wrong.</li>
+      <li><b>--</b> means there's no data for that value: none has arrived yet, the path is wrong, or nothing has arrived for the <a href="#device">No data after</a> time. Gauge needles disappear in the same cases.</li>
     </ul>
     <h3 id="wind">Wind screen (4" Square)</h3>
     <p>A full wind instrument on one screen, for both the Signal K and NMEA 2000 displays:</p>
@@ -263,6 +263,7 @@
       <li><b>Per-screen</b>: only the screen being shown can sound it.</li>
     </ul>
     <p><b>Buzzer cooldown</b> sets how long it waits between beeps: constant, or a 5–60 second pause.</p>
+    <p>An alarm only sounds while its value has data. If the data stops (see <a href="#device">No data after</a>), the alarm stops too.</p>
     <div class="tip"><b>Tip</b>Use white or light-grey PNG icons. The zone colours are applied to the icon, so a white icon shows green, amber and red clearly.</div>
   </section>
 
@@ -303,6 +304,7 @@
       <li><b>Brightness</b>: turn it down at night to protect night vision.</li>
       <li><b>Screen sleep</b> (Square): always on, or off after 1–30 minutes.</li>
       <li><b>Auto-scroll</b>: off, or move to the next screen every 5–60 seconds.</li>
+      <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual and Quad Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
       <li><b>Units</b>: how Single, Dual and Quad Value displays show values:</li>
     </ul>
     <div class="table-wrap"><table>

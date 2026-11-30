@@ -128,15 +128,12 @@
       Installing takes about a minute.
       When <b>updating</b> a screen that's already set up, leave <b>Erase device</b> unticked to keep your settings.</p>
     <div class="whatsnew small">
-      <p style="margin:14px 0 6px"><b>What's new in 1.1.1</b> (<a href="help.html">help guide</a> has the details):</p>
+      <p style="margin:14px 0 6px"><b>What's new in 1.1.2</b> (<a href="help.html">help guide</a> has the details):</p>
       <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Wind screen</b> (4" Square, Signal K and NMEA 2000): apparent and true wind on one dial, with AWA, AWS and TWA across the top and TWS and TWD below. True wind is worked out if your network doesn't send it, and the bottom two values can be changed to anything, e.g. depth and speed.</li>
-        <li><b>Check for updates</b> on every display's Firmware Update page: shows the latest stable and beta and installs them over WiFi. The Round displays have this page for the first time, so install 1.1.1 on them over USB once.</li>
-        <li><b>Single, Dual and Quad Value</b> screens (renamed from Number, Dual and Quad on the Square) can show text, such as engine state or the time and date. Missing data shows <b>--</b> instead of 0.0, wind angles show as 45° P / 45° S, and percentages are whole numbers.</li>
-        <li><b>Signal K:</b> fixed the display freezing and not reconnecting after the connection drops, and the settings page no longer freezes the display on slow WiFi.</li>
-        <li><b>4" Square:</b> sharper text with no coloured fringes, faster first start-up after a full erase, and the V4 on battery switches off by holding the power button for 3 seconds.</li>
-        <li><b>NMEA 2000:</b> tank levels and engine RPM now show the right values (they were 100 and 60 times too high), and there are new Time (UTC) and Date (UTC) fields.</li>
-        <li>Works on the non-touch versions of the boards, and the settings pages follow the screen you're editing.</li>
+        <li><b>Missing data:</b> a gauge needle disappears, and Single, Dual and Quad Value screens show <b>--</b>, when a reading hasn't arrived for a while, e.g. after the engine is switched off. Choose how long with the new <b>No data after</b> option on Device Settings (2 minutes unless you change it, or Never). Gauges no longer show made-up readings before any data arrives.</li>
+        <li><b>Alarms:</b> the buzzer no longer sounds for a value that has no data, and alarm beeps no longer turn into a solid tone when the display is busy.</li>
+        <li><b>4" Square:</b> the Wind screen's pointers glide smoothly and update more often, more free memory for steadier running, swiping works on Graph screens, and the display reconnects to WiFi if the connection drops.</li>
+        <li>The display no longer slows down when it's plugged into a computer's USB port without the serial log open.</li>
       </ul>
       <p style="margin:8px 0 0"><b>NMEA 2000 gauges:</b> if you set up a rev counter or tank <b>Gauge</b> on 1.1.0, change its calibration values after updating.
         RPM is now in revolutions per second (3000 RPM = <code>50</code>, so divide by 60) and tank levels are 0 to 1 (half full = <code>0.5</code>, so divide by 100), the same as Signal K.</p>
