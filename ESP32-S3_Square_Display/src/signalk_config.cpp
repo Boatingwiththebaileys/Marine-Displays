@@ -191,6 +191,9 @@ static String build_signalk_url(const String &path) {
     return String("/signalk/v1/api/vessels/self/") + cleaned;
 }
 
+// When each gauge slot's value last arrived (millis() | 1; 0 = never)
+static uint32_t g_sensor_rx_ms[TOTAL_PARAMS] = {0};
+
 // Thread-safe getter for any sensor value
 float get_sensor_value(int index) {
     if (index < 0 || index >= TOTAL_PARAMS) return 0;
@@ -208,6 +211,7 @@ void set_sensor_value(int index, float value) {
     if (index < 0 || index >= TOTAL_PARAMS) return;
     
     if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        g_sensor_rx_ms[index] = millis() | 1;   // arrival time, even if unchanged
         float old = g_sensor_values[index];
         if (old != value) {
             g_sensor_values[index] = value;
@@ -925,5 +929,35 @@ void refresh_signalk_subscriptions() {
     enqueue_outgoing(out);
 }
 
+// ── No-data detection ───────────────────────────────────────────────────────
+// Gauge needles hide and value screens show "--" when a path has sent nothing
+// for data_timeout_sec (or never has), e.g. the engine is switched off.
+uint16_t data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
 
+// age_ms is UINT32_MAX when the path has never sent anything.
+static bool no_data(uint32_t age_ms) {
+    if (age_ms == UINT32_MAX) return true;
+    return data_timeout_sec != 0 && age_ms > (uint32_t)data_timeout_sec * 1000UL;
+}
 
+float get_live_sensor_value(int index) {
+    if (index < 0 || index >= TOTAL_PARAMS) return NAN;
+    uint32_t t = 0;
+    float val = NAN;
+    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        t = g_sensor_rx_ms[index];
+        val = g_sensor_values[index];
+        xSemaphoreGive(sensor_mutex);
+    }
+    if (no_data(t == 0 ? UINT32_MAX : millis() - t)) return NAN;
+    return val;
+}
+
+float get_live_value_by_path(const String& path) {
+    if (path.length() == 0) return NAN;
+    for (int i = 0; i < TOTAL_PARAMS; i++) {
+        if (signalk_paths[i] == path) return get_live_sensor_value(i);
+    }
+    if (no_data(get_sensor_age_ms_by_path(path))) return NAN;
+    return get_sensor_value_by_path(path);
+}

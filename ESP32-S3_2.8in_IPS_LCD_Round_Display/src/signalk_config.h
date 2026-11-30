@@ -41,6 +41,18 @@ enum ParamIndex {
 
 // Sensor value getters/setters (thread-safe)
 float get_sensor_value(int index);
+
+// "No data after" (Device Settings): a path that has sent nothing for this
+// many seconds counts as no data, so gauge needles hide and value screens show
+// "--" until it arrives again. 0 = never (only paths that have never sent).
+extern uint16_t data_timeout_sec;
+#define DATA_TIMEOUT_DEFAULT_SEC 120
+// Gauge slot value, or NAN if it has no data (see data_timeout_sec).
+float get_live_sensor_value(int index);
+// Value for any path, or NAN if it has no data (see data_timeout_sec).
+float get_live_value_by_path(const String& path);
+uint32_t get_sensor_age_ms_by_path(const String& path);
+float get_fresh_value_by_path(const String& path, uint32_t max_age_ms);
 void set_sensor_value(int index, float value);
 
 // By-path lookups for extended display types (gauge+number, etc.)

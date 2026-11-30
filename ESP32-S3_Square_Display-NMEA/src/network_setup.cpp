@@ -524,6 +524,7 @@ void save_preferences(bool skip_screen_blobs = false) {
         // Persist device settings
         preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
         preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
@@ -633,6 +634,7 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putUShort("signalk_port", saved_signalk_port);
                     preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
                     preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
@@ -735,6 +737,7 @@ void load_preferences() {
         // Load device settings
         buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
         // Arm cooldown timer so the first alarm fires after one cooldown period,
         // preventing spurious alarm from 0.00 before real SK data arrives.
         first_run_buzzer = false;
@@ -2845,6 +2848,17 @@ void handle_device_page() {
     html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s pause</option>";
     html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s pause</option>";
     html += "</select></div>";
+    // How long a reading can be missing before needles hide and values show "--"
+    {
+        static const uint16_t opts[] = {10, 30, 60, 120, 300, 600, 0};
+        static const char* const names[] = {"10 s", "30 s", "1 min", "2 min", "5 min", "10 min", "Never"};
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout'>";
+        for (int i = 0; i < 7; i++)
+            html += "<option value='" + String(opts[i]) + "'" + String(data_timeout_sec == opts[i] ? " selected" : "") + ">" + names[i] + "</option>";
+        html += "</select></div>";
+        html += "<p style='font-size:0.85em;color:#666;margin:2px 0 10px'>Gauge needles hide and values show -- when a reading hasn't arrived for this long. "
+                "Pick a longer time if some of your data only updates now and then.</p>";
+    }
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -2938,6 +2952,12 @@ void handle_save_device() {
 
         buzzer_mode = bm;
         buzzer_cooldown_sec = bcd;
+        // "No data after" (seconds, 0 = never); only the listed choices
+        if (config_server.hasArg("data_timeout")) {
+            int dt = config_server.arg("data_timeout").toInt();
+            if (dt != 0 && dt != 10 && dt != 30 && dt != 60 && dt != 120 && dt != 300 && dt != 600) dt = DATA_TIMEOUT_DEFAULT_SEC;
+            data_timeout_sec = (uint16_t)dt;
+        }
         // Arm cooldown so first alarm fires after one cooldown period, not immediately.
         // Prevents spurious alarm on 0.00 value when mode is first enabled.
         first_run_buzzer = false;
@@ -2988,6 +3008,8 @@ void handle_save_device() {
 
 // Needle style WebUI handlers
 void handle_needles_page() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -3066,6 +3088,8 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -3103,6 +3127,33 @@ void handle_save_needles() {
 }
 
 
+// Set once WiFi has connected at start-up. Only then does wifi_keepalive()
+// try to get the connection back; the setup-hotspot fallback is unchanged.
+static bool s_wifi_sta_ok = false;
+
+// Called from loop(). If a working WiFi connection drops (router restarted,
+// out of range), ask the radio to rejoin once a minute until it is back.
+// Without this the display could stay offline until it was restarted.
+void wifi_keepalive() {
+    if (!s_wifi_sta_ok || WiFi.getMode() != WIFI_STA) return;
+    static uint32_t last_try = 0;
+    static bool was_down = false;
+    if (WiFi.status() == WL_CONNECTED) {
+        if (was_down) {
+            was_down = false;
+            Serial.printf("[WiFi] Reconnected, signal %d dBm, IP %s\n",
+                          (int)WiFi.RSSI(), WiFi.localIP().toString().c_str());
+        }
+        return;
+    }
+    uint32_t now = millis();
+    if (!was_down) { was_down = true; last_try = now; Serial.println("[WiFi] Connection lost"); return; }
+    if (now - last_try < 60000) return;
+    last_try = now;
+    Serial.println("[WiFi] Still not connected, trying to rejoin");
+    WiFi.reconnect();
+}
+
 void setup_network() {
     Serial.begin(115200);
     delay(100);
@@ -3139,6 +3190,7 @@ void setup_network() {
     }
     if (WiFi.status() == WL_CONNECTED) {
         // Disable power-save so the radio stays awake between loop() calls.
+        s_wifi_sta_ok = true;
         WiFi.setSleep(false);
         Serial.printf("\nWiFi connected! Signal %d dBm (-50 good, -70 weak, -80 poor)\n", (int)WiFi.RSSI());
         Serial.print("IP: ");

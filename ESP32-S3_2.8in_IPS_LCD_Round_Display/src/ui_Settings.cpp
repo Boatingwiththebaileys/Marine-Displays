@@ -40,23 +40,54 @@ bool night_mode_active = false;
 uint8_t brightness_slider_pos = 75;  // 0-100 slider position (default ~55% hw brightness)
 static lv_obj_t *night_overlay = NULL;
 
-// Buzzer alert function - makes two beeps
+// Buzzer alert: two beeps, 100 ms on, 100 ms off, 100 ms on.
+// The beeps are played by a small background task, so the needles and web
+// page keep running while it beeps, and the buzzer always switches off on
+// time however busy the main loop is. (The beeps used to hold up the main
+// loop for the whole pattern; with an alarm cooldown of 0 that stopped the
+// display for as long as the alarm lasted.)
+static TaskHandle_t  s_beep_task = NULL;
+static volatile bool s_beeping = false;
+
+extern "C" bool buzzer_busy() {
+    return s_beeping;
+}
+
+static void buzzer_task(void *) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        printf("  -> beep 1 on\n");
+        Set_EXIO(EXIO_PIN8, High);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        Set_EXIO(EXIO_PIN8, Low);
+        printf("  -> beep 1 off\n");
+        vTaskDelay(pdMS_TO_TICKS(100));
+        printf("  -> beep 2 on\n");
+        Set_EXIO(EXIO_PIN8, High);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        Set_EXIO(EXIO_PIN8, Low);
+        printf("  -> beep 2 off\n");
+        s_beeping = false;
+    }
+}
+
 extern "C" void trigger_buzzer_alert() {
     if (buzzer_mode == 0) return; // disabled
+    if (s_beeping) return;        // already beeping: let it finish
     printf("trigger_buzzer_alert() called, buzzer_mode=%d\n", buzzer_mode);
-    // First beep
-    printf("  -> beep 1 on\n");
-    Set_EXIO(EXIO_PIN8, High);
-    delay(100);
-    Set_EXIO(EXIO_PIN8, Low);
-    printf("  -> beep 1 off\n");
-    delay(100);
-    // Second beep
-    printf("  -> beep 2 on\n");
-    Set_EXIO(EXIO_PIN8, High);
-    delay(100);
-    Set_EXIO(EXIO_PIN8, Low);
-    printf("  -> beep 2 off\n");
+    if (s_beep_task == NULL) {
+        // Same core as the main loop and one priority above it, so the beep
+        // edges land on time even while the loop is busy. (The I2C library
+        // locks the bus, so the task waits for any transfer already under way.)
+        if (xTaskCreatePinnedToCore(buzzer_task, "buzzer", 3072, NULL, 2,
+                                    &s_beep_task, 1) != pdPASS) {
+            s_beep_task = NULL;
+            printf("[BUZ] couldn't start the buzzer task\n");
+            return;
+        }
+    }
+    s_beeping = true;
+    xTaskNotifyGive(s_beep_task);
 }
 
 // Apply or remove the red night-mode overlay on lv_layer_top()

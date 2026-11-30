@@ -182,6 +182,10 @@ void graph_display_create(int screen_num) {
     
     // Create LVGL chart (centered, takes up most of the screen)
     graph_charts[screen_num] = lv_chart_create(screen);
+    // Charts are clickable by default, which swallowed touches meant for the
+    // screen's swipe layer underneath. The chart doesn't use touch, so let
+    // presses pass through to allow swiping between screens.
+    lv_obj_clear_flag(graph_charts[screen_num], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(graph_charts[screen_num], 440, 360);  // Slightly smaller to make room for labels
     lv_obj_align(graph_charts[screen_num], LV_ALIGN_CENTER, 0, 10);
     

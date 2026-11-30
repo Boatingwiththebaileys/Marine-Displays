@@ -55,16 +55,26 @@ static lv_obj_t *ui_BrightnessSliderWidget = NULL;  // brightness slider (both V
 static lv_obj_t *ui_BrightnessPctLabel = NULL;       // value label (V4: %, V3: mode name)
 
 
-// Buzzer alert function.
+// Buzzer alert: two beeps, 200 ms on, 100 ms off, 200 ms on.
+// The beeps are played by a small background task, so the display and its
+// web page keep running while it beeps, and the buzzer always switches off on
+// time however busy the main loop is. (The beeps used to hold up the main
+// loop for the whole pattern; with an alarm cooldown of 0 that stopped the
+// display for as long as the alarm lasted. Timing them from the main loop
+// instead could leave the buzzer on for seconds if a web request held it up.)
 // Circuit: PIN6 LOW -> Q1 off -> Q7 on -> buzzer ON  (active-LOW via NPN pair)
 //          PIN6 HIGH -> Q1 on -> Q7 off -> buzzer OFF
 // When TCA9554 CONFIG register resets to 0xFF (all inputs), PIN6 becomes high-Z.
 // R18 (4.7k) then pulls Q1 base LOW -> Q7 stays ON -> buzzer sounds continuously.
 // Fix: always force CONFIG=0x00 (all outputs) before AND after every beep.
-extern "C" void trigger_buzzer_alert() {
-    if (buzzer_mode == 0) return;
-    printf("trigger_buzzer_alert() called, buzzer_mode=%d\n", buzzer_mode);
+static TaskHandle_t  s_beep_task = NULL;
+static volatile bool s_beeping = false;
 
+extern "C" bool buzzer_busy() {
+    return s_beeping;
+}
+
+static void buzzer_beep_pattern() {
     if (is_board_v4()) {
       // V4 (CH32V003): BEE_EN = EXIO6/bit6 = PIN_BEE_EN (pin 7).
       // Direction is 0xFF (all outputs). Write full register values directly
@@ -74,11 +84,11 @@ extern "C" void trigger_buzzer_alert() {
              ch32v003_get_dir_shadow(), ch32v003_get_out_shadow());
       I2C_Write_EXIO(CH32V003_DIR_REG, CH32V003_DIR_ALL_OUT);    // ensure DIR=0xFF
       I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_BUZZER);  // 0x7A: BEE_EN HIGH
-      ets_delay_us(200000);
+      vTaskDelay(pdMS_TO_TICKS(200));
       I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_NORMAL);  // 0x3A: BEE_EN LOW
-      ets_delay_us(100000);
+      vTaskDelay(pdMS_TO_TICKS(100));
       I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_BUZZER);  // 0x7A: BEE_EN HIGH
-      ets_delay_us(200000);
+      vTaskDelay(pdMS_TO_TICKS(200));
       I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_NORMAL);  // 0x3A: BEE_EN LOW
       printf("[BUZ] v4 beep done\n");
     } else {
@@ -86,14 +96,41 @@ extern "C" void trigger_buzzer_alert() {
       Set_EXIOS(Read_EXIOS(exio_output_reg()) & (uint8_t)~(1 << (EXIO_PIN6 - 1)));
       Mode_EXIOS(0x00);
       Set_EXIO(EXIO_PIN6, High);
-      ets_delay_us(200000);
+      vTaskDelay(pdMS_TO_TICKS(200));
       Set_EXIO(EXIO_PIN6, Low);
-      ets_delay_us(100000);
+      vTaskDelay(pdMS_TO_TICKS(100));
       Set_EXIO(EXIO_PIN6, High);
-      ets_delay_us(200000);
+      vTaskDelay(pdMS_TO_TICKS(200));
       Set_EXIO(EXIO_PIN6, Low);
       Mode_EXIOS(0x00);
     }
+}
+
+static void buzzer_task(void *) {
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        buzzer_beep_pattern();
+        s_beeping = false;
+    }
+}
+
+extern "C" void trigger_buzzer_alert() {
+    if (buzzer_mode == 0) return;
+    if (s_beeping) return;   // already beeping: let it finish
+    printf("trigger_buzzer_alert() called, buzzer_mode=%d\n", buzzer_mode);
+    if (s_beep_task == NULL) {
+        // Same core as the main loop and one priority above it, so the beep
+        // edges land on time even while the loop is busy. (The I2C library
+        // locks the bus, so the task waits for any transfer already under way.)
+        if (xTaskCreatePinnedToCore(buzzer_task, "buzzer", 3072, NULL, 2,
+                                    &s_beep_task, 1) != pdPASS) {
+            s_beep_task = NULL;
+            printf("[BUZ] couldn't start the buzzer task\n");
+            return;
+        }
+    }
+    s_beeping = true;
+    xTaskNotifyGive(s_beep_task);
 }
 
 // Event handler for buzzer dropdown

@@ -24,6 +24,7 @@ void set_auto_scroll_interval(uint16_t sec);
 
 // Initialize network (WiFi + WebServer) with web UI for configuration
 void setup_network();
+void wifi_keepalive();   // call from loop(): rejoins WiFi if a working connection drops
 
 // Call from loop() to collect async WiFi scan results into the cache
 void poll_wifi_scan();

@@ -159,6 +159,21 @@ int16_t value_to_angle_for_param(float value, int screen, int gauge) {
 }
 
 // Generic needle animation helper that caches the last angle per needle
+
+// Needles stay visible until this time even with no data, so the Needle
+// Styles page and the calibration test can be seen without live data.
+uint32_t g_needle_preview_until = 0;
+
+// Fade a needle out while its path has no data (like "--" on the value
+// screens). Uses opacity, not the hidden flag, which other code uses to hide
+// needles on non-gauge screens and when the bottom gauge is turned off.
+static void set_needle_shown(lv_obj_t* needle, bool shown) {
+    if (needle == NULL) return;
+    lv_opa_t want = shown ? LV_OPA_COVER : LV_OPA_TRANSP;
+    if (lv_obj_get_style_opa(needle, LV_PART_MAIN) != want)
+        lv_obj_set_style_opa(needle, want, LV_PART_MAIN);
+}
+
 static void animate_generic_needle(lv_obj_t* needle, int16_t &last_angle, int16_t new_angle, bool is_lower) {
     if (needle == NULL) {
         return;
@@ -209,8 +224,11 @@ static void update_gauge_number_center(int screen_num) {
     String path = String(screen_configs[s].gauge_num_center_path);
     if (path.length() == 0) return;
 
-    float raw = get_sensor_value_by_path(path);
-    if (isnan(raw)) return;
+    float raw = get_live_value_by_path(path);
+    if (isnan(raw)) {   // no data (see data_timeout_sec): show "--"
+        gauge_number_display_update_center(s, NAN, "", get_sensor_description_by_path(path).c_str());
+        return;
+    }
 
     // Unit conversion (SI → display units)
     String unit = get_sensor_unit_by_path(path);
@@ -250,8 +268,8 @@ extern "C" void update_needles_for_screen(int screen_num) {
         case 1:  // RPM + Coolant Temp
             top_needle = ui_Needle;
             bottom_needle = ui_Lower_Needle;
-            top_value = get_sensor_value(SCREEN1_RPM);
-            bottom_value = get_sensor_value(SCREEN1_COOLANT_TEMP);
+            top_value = get_live_sensor_value(SCREEN1_RPM);
+            bottom_value = get_live_sensor_value(SCREEN1_COOLANT_TEMP);
             top_type = PARAM_RPM;
             bottom_type = PARAM_COOLANT_TEMP;
             // Debug output disabled for performance
@@ -259,32 +277,32 @@ extern "C" void update_needles_for_screen(int screen_num) {
         case 2:  // RPM + Fuel
             top_needle = ui_Needle2;
             bottom_needle = ui_Lower_Needle2;
-            top_value = get_sensor_value(SCREEN2_RPM);
-            bottom_value = get_sensor_value(SCREEN2_FUEL);
+            top_value = get_live_sensor_value(SCREEN2_RPM);
+            bottom_value = get_live_sensor_value(SCREEN2_FUEL);
             top_type = PARAM_RPM;
             bottom_type = PARAM_FUEL;
             break;
         case 3:  // Coolant Temp + Exhaust Temp
             top_needle = ui_Needle3;
             bottom_needle = ui_Lower_Needle3;
-            top_value = get_sensor_value(SCREEN3_COOLANT_TEMP);
-            bottom_value = get_sensor_value(SCREEN3_EXHAUST_TEMP);
+            top_value = get_live_sensor_value(SCREEN3_COOLANT_TEMP);
+            bottom_value = get_live_sensor_value(SCREEN3_EXHAUST_TEMP);
             top_type = PARAM_COOLANT_TEMP;
             bottom_type = PARAM_EXHAUST_TEMP;
             break;
         case 4:  // Fuel + Coolant Temp
             top_needle = ui_Needle4;
             bottom_needle = ui_Lower_Needle4;
-            top_value = get_sensor_value(SCREEN4_FUEL);
-            bottom_value = get_sensor_value(SCREEN4_COOLANT_TEMP);
+            top_value = get_live_sensor_value(SCREEN4_FUEL);
+            bottom_value = get_live_sensor_value(SCREEN4_COOLANT_TEMP);
             top_type = PARAM_FUEL;
             bottom_type = PARAM_COOLANT_TEMP;
             break;
         case 5:  // Oil Pressure + Coolant Temp
             top_needle = ui_Needle5;
             bottom_needle = ui_Lower_Needle5;
-            top_value = get_sensor_value(SCREEN5_OIL_PRESSURE);
-            bottom_value = get_sensor_value(SCREEN5_COOLANT_TEMP);
+            top_value = get_live_sensor_value(SCREEN5_OIL_PRESSURE);
+            bottom_value = get_live_sensor_value(SCREEN5_COOLANT_TEMP);
             top_type = PARAM_OIL_PRESSURE;
             bottom_type = PARAM_COOLANT_TEMP;
             break;
@@ -323,6 +341,11 @@ extern "C" void update_needles_for_screen(int screen_num) {
 
     animate_generic_needle(top_needle, last_top_angle[screen_num], top_angle, false);
     animate_generic_needle(bottom_needle, last_bottom_angle[screen_num], bottom_angle, true);
+
+    // No data on a path (see data_timeout_sec): hide that needle until it returns
+    bool preview = (int32_t)(g_needle_preview_until - millis()) > 0;
+    set_needle_shown(top_needle, preview || !isnan(top_value));
+    set_needle_shown(bottom_needle, preview || !isnan(bottom_value));
 
     // Update dynamic icon recoloring for this screen/gauges based on current values
     lv_obj_t* top_icon = NULL;
@@ -369,6 +392,7 @@ void test_move_gauge(int screen, int gauge, int angle) {
         return;
     }
     int idx = screen + 1; // last_*_angle arrays are 1-based (Screen1..Screen5)
+    set_needle_shown(gauge == 0 ? top_needles[screen] : bottom_needles[screen], true);
     // Debug output disabled for performance
     if (gauge == 0) {
         // Top gauge (line)
@@ -408,7 +432,13 @@ void test_move_gauge(int screen, int gauge, int angle) {
 void setup() {
         // test_nvs_minimal() removed during cleanup
     // Serial for debugging - with timeout
-    Serial.setTxTimeoutMs(0);  // Non-blocking serial
+    // Never let log output hold up the display. With a computer or Pi attached
+    // to the USB port but nothing reading it, the USB serial buffer fills up.
+    // A timeout of 0 looks non-blocking but, in this Arduino core, makes the
+    // write's retry counter wrap round, so it waits (in 1 ms steps) until
+    // something reads the port: the display froze for minutes. 1 ms means a
+    // write gives up after about 1 ms and the text is dropped instead.
+    Serial.setTxTimeoutMs(1);
     Serial.begin(115200);
     delay(500);
     
@@ -616,24 +646,24 @@ void loop() {
             float runtime_val[2] = { NAN, NAN };
             switch (current_screen) {
                 case 1:
-                    runtime_val[0] = get_sensor_value(SCREEN1_RPM);
-                    runtime_val[1] = get_sensor_value(SCREEN1_COOLANT_TEMP);
+                    runtime_val[0] = get_live_sensor_value(SCREEN1_RPM);
+                    runtime_val[1] = get_live_sensor_value(SCREEN1_COOLANT_TEMP);
                     break;
                 case 2:
-                    runtime_val[0] = get_sensor_value(SCREEN2_RPM);
-                    runtime_val[1] = get_sensor_value(SCREEN2_FUEL);
+                    runtime_val[0] = get_live_sensor_value(SCREEN2_RPM);
+                    runtime_val[1] = get_live_sensor_value(SCREEN2_FUEL);
                     break;
                 case 3:
-                    runtime_val[0] = get_sensor_value(SCREEN3_COOLANT_TEMP);
-                    runtime_val[1] = get_sensor_value(SCREEN3_EXHAUST_TEMP);
+                    runtime_val[0] = get_live_sensor_value(SCREEN3_COOLANT_TEMP);
+                    runtime_val[1] = get_live_sensor_value(SCREEN3_EXHAUST_TEMP);
                     break;
                 case 4:
-                    runtime_val[0] = get_sensor_value(SCREEN4_FUEL);
-                    runtime_val[1] = get_sensor_value(SCREEN4_COOLANT_TEMP);
+                    runtime_val[0] = get_live_sensor_value(SCREEN4_FUEL);
+                    runtime_val[1] = get_live_sensor_value(SCREEN4_COOLANT_TEMP);
                     break;
                 case 5:
-                    runtime_val[0] = get_sensor_value(SCREEN5_OIL_PRESSURE);
-                    runtime_val[1] = get_sensor_value(SCREEN5_COOLANT_TEMP);
+                    runtime_val[0] = get_live_sensor_value(SCREEN5_OIL_PRESSURE);
+                    runtime_val[1] = get_live_sensor_value(SCREEN5_COOLANT_TEMP);
                     break;
                 default:
                     break;
@@ -681,7 +711,7 @@ void loop() {
                 bool buz_enabled = (screen_configs[screen_idx].buzzer[g][chosen_zone] != 0);
                 unsigned long now = millis();
                 bool cooldown_expired = (now - last_buzzer_time > ALERT_COOLDOWN_MS);
-                if (buzzer_mode == 2 && buz_enabled && (first_run_buzzer || cooldown_expired)) {
+                if (buzzer_mode == 2 && buz_enabled && !isnan(val) && (first_run_buzzer || cooldown_expired)) {
                     // Debug: log buzzer decision
                     printf("[ALERT] screen=%d gauge=%d chosen_zone=%d val=%.2f buz_enabled=%d first_run=%d cooldown_expired=%d\n",
                            screen_idx, g, chosen_zone, val, (int)buz_enabled, (int)first_run_buzzer, (int)cooldown_expired);
@@ -703,11 +733,11 @@ void loop() {
                             // Get runtime value for that screen/gauge
                             float rval = NAN;
                             switch (s+1) {
-                                case 1: rval = (g==0) ? get_sensor_value(SCREEN1_RPM) : get_sensor_value(SCREEN1_COOLANT_TEMP); break;
-                                case 2: rval = (g==0) ? get_sensor_value(SCREEN2_RPM) : get_sensor_value(SCREEN2_FUEL); break;
-                                case 3: rval = (g==0) ? get_sensor_value(SCREEN3_COOLANT_TEMP) : get_sensor_value(SCREEN3_EXHAUST_TEMP); break;
-                                case 4: rval = (g==0) ? get_sensor_value(SCREEN4_FUEL) : get_sensor_value(SCREEN4_COOLANT_TEMP); break;
-                                case 5: rval = (g==0) ? get_sensor_value(SCREEN5_OIL_PRESSURE) : get_sensor_value(SCREEN5_COOLANT_TEMP); break;
+                                case 1: rval = (g==0) ? get_live_sensor_value(SCREEN1_RPM) : get_live_sensor_value(SCREEN1_COOLANT_TEMP); break;
+                                case 2: rval = (g==0) ? get_live_sensor_value(SCREEN2_RPM) : get_live_sensor_value(SCREEN2_FUEL); break;
+                                case 3: rval = (g==0) ? get_live_sensor_value(SCREEN3_COOLANT_TEMP) : get_live_sensor_value(SCREEN3_EXHAUST_TEMP); break;
+                                case 4: rval = (g==0) ? get_live_sensor_value(SCREEN4_FUEL) : get_live_sensor_value(SCREEN4_COOLANT_TEMP); break;
+                                case 5: rval = (g==0) ? get_live_sensor_value(SCREEN5_OIL_PRESSURE) : get_live_sensor_value(SCREEN5_COOLANT_TEMP); break;
                                 default: rval = NAN; break;
                             }
                             int chosen_zone = -1;
@@ -730,7 +760,7 @@ void loop() {
                             }
                             if (chosen_zone == -1) chosen_zone = 1;
                             bool buz_enabled = (screen_configs[s].buzzer[g][chosen_zone] != 0);
-                            if (buz_enabled) {
+                            if (buz_enabled && !isnan(rval)) {
                                 printf("[ALERT-GLOBAL] screen=%d gauge=%d chosen_zone=%d val=%.2f buz_enabled=%d\n",
                                        s, g, chosen_zone, rval, (int)buz_enabled);
                                 trigger_buzzer_alert();
