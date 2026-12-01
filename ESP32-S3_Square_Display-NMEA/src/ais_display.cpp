@@ -55,6 +55,7 @@ static bool          g_ais_self_key_failed = false;
 #define AIS_FETCH_INTERVAL_MS 5000
 #define AIS_FAIL_BACKOFF_MAX  60000   // back off to 1 min after repeated failures
 #define AIS_TARGET_EXPIRE_MS  600000UL  // drop a target not heard from for 10 minutes
+#define AIS_MAX_NAMES 10           // names shown on at most this many targets (nearest)
 static volatile uint32_t g_ais_gen = 0;  // bumped when target data changes
 
 // ─── LVGL objects per screen ─────────────────────────────────────────────────
@@ -494,8 +495,10 @@ void ais_display_update(int n, float own_lat, float own_lon,
     if (g_ais_mutex && xSemaphoreTake(g_ais_mutex, pdMS_TO_TICKS(20))) {
         int visible_count = 0;
         bool have_own = !isnan(own_lat) && !isnan(own_lon);
+        float tgt_dist[AIS_MAX_TARGETS];   // < 0 when not on the plot
         for (int t = 0; t < AIS_MAX_TARGETS; t++) {
-            bool show = false, show_name = false;
+            bool show = false;
+            tgt_dist[t] = -1.0f;
             const AisTarget& tg = g_ais_targets[t];
             if (have_own && t < g_ais_target_count && tg.valid && tg.has_pos &&
                 now - tg.seen_ms <= AIS_TARGET_EXPIRE_MS) {
@@ -530,16 +533,29 @@ void ais_display_update(int n, float own_lat, float own_lon,
                     }
                     lv_obj_set_pos(ln, mx, my);
 
-                    // Name for close targets
-                    if (dist_m < range_m * 0.5f) {
-                        show_name = true;
-                        set_text_if_changed(a_tgt_name[n][t], tg.name[0] ? tg.name : tg.mmsi);
-                        lv_obj_set_pos(a_tgt_name[n][t], tx - DISPLAY_CX, ty + TARGET_SIZE + 2);
-                    }
+                    // Name under the triangle (shown below for the nearest ones)
+                    set_text_if_changed(a_tgt_name[n][t], tg.name[0] ? tg.name : tg.mmsi);
+                    lv_obj_set_pos(a_tgt_name[n][t], tx - DISPLAY_CX, ty + TARGET_SIZE + 2);
+                    tgt_dist[t] = dist_m;
                     visible_count++;
                 }
             }
             set_shown(a_tgt_line[n][t], show);
+        }
+
+        // Name every target on the plot, or only the nearest AIS_MAX_NAMES
+        // when there are more, so a busy plot doesn't fill with text
+        for (int t = 0; t < AIS_MAX_TARGETS; t++) {
+            bool show_name = false;
+            if (tgt_dist[t] >= 0.0f) {
+                int nearer = 0;
+                for (int u = 0; u < AIS_MAX_TARGETS && nearer < AIS_MAX_NAMES; u++) {
+                    if (u != t && tgt_dist[u] >= 0.0f &&
+                        (tgt_dist[u] < tgt_dist[t] || (tgt_dist[u] == tgt_dist[t] && u < t)))
+                        nearer++;
+                }
+                show_name = nearer < AIS_MAX_NAMES;
+            }
             set_shown(a_tgt_name[n][t], show_name);
         }
         xSemaphoreGive(g_ais_mutex);
