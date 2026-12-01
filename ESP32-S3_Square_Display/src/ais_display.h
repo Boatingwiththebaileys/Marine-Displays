@@ -8,7 +8,7 @@ extern "C" {
 #include <stdint.h>
 
 // Maximum number of AIS targets to track and render
-#define AIS_MAX_TARGETS 20
+#define AIS_MAX_TARGETS 50
 
 // AIS range presets (nautical miles) — stored in ScreenConfig.graph_time_range
 // (repurposed for AIS when display_type == DISPLAY_TYPE_AIS)
@@ -31,13 +31,18 @@ void ais_display_create(int screen_num);
 void ais_display_update(int screen_num, float own_lat, float own_lon,
                         float own_cog, float own_sog);
 
+// Call from loop(): saves a range changed with the + / - buttons.
+void ais_display_poll(void);
+
 // Remove all LVGL objects owned by the AIS display for the given screen.
 void ais_display_destroy(int screen_num);
 
-// Fetch AIS target data from Signal K REST API.
-// Call periodically (every ~5 seconds) from a task or the main loop.
-// server_ip and server_port are the Signal K server connection details.
-void ais_fetch_targets(const char* server_ip, uint16_t server_port);
+// Signal K updates for other vessels (ctx is the delta's context, e.g.
+// "vessels.urn:mrn:imo:mmsi:235012345"). Called from the Signal K task.
+void ais_sk_position(const char* ctx, double lat, double lon);
+void ais_sk_cog(const char* ctx, double rad);
+void ais_sk_sog(const char* ctx, double ms);
+void ais_sk_name(const char* ctx, const char* name, const char* mmsi);
 
 #ifdef __cplusplus
 }

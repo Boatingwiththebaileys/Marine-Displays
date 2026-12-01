@@ -1359,6 +1359,7 @@ void setup() {
 
 void loop() {
     wifi_keepalive();
+    ais_display_poll();   // save an AIS range changed on the display
     config_server.handleClient();
     poll_wifi_scan();   // collect background WiFi scan results without blocking
 

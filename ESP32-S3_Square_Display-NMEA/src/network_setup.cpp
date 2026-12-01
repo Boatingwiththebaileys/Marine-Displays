@@ -1276,7 +1276,7 @@ void handle_gauges_page() {
     html += "}\n";
 
     // Keepalive: ping every 8s so the idle watchdog doesn't resume prematurely
-    html += "setInterval(function(){fetch('/gauges/ping').catch(function(){});},8000);\n";
+    html += "setInterval(function(){fetch('/gauges/ping').then(function(r){return r.json();}).then(function(j){(j.ais||[]).forEach(function(v,i){if(v<0)return;var e=document.querySelector('select[name=ais_range_'+i+']');if(e&&document.activeElement!==e&&e.value!=String(v))e.value=String(v);});}).catch(function(){});},8000);\n";
     // Immediate resume when user navigates away or closes the page
     html += "window.addEventListener('pagehide',function(){navigator.sendBeacon('/gauges/close');});\n";
     html += "window.addEventListener('beforeunload',function(){navigator.sendBeacon('/gauges/close');});\n";
@@ -2493,6 +2493,49 @@ void handle_save_gauges() {
     }
 }
 
+// Save the screen settings now, outside the web page (e.g. the AIS range
+// buttons on the display). Writes the NVS blob for screen s and, when a card
+// is fitted, /config/screens.bin (which is loaded in preference to NVS).
+// Returns false if it should be tried again later.
+bool save_screen_config_now(int s) {
+    if (s < 0 || s >= NUM_SCREENS) return true;
+    for (int i = 0; i < NUM_SCREENS; ++i)
+        for (int g = 0; g < 2; ++g) for (int p = 0; p < 5; ++p) screen_configs[i].cal[g][p] = gauge_cal[i][g][p];
+
+    nvs_handle_t h;
+    if (nvs_open(PREF_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        char key[16];
+        snprintf(key, sizeof(key), "screen%d", s);
+        esp_err_t err = nvs_set_blob(h, key, &screen_configs[s], sizeof(ScreenConfig));
+        nvs_commit(h);
+        nvs_close(h);
+        Serial.printf("[SAVE] screen %d to NVS -> %s\n", s + 1, esp_err_to_name(err));
+    }
+
+    if (SD_MMC.cardType() == CARD_NONE) return true;
+    // SDMMC needs internal RAM for DMA; try again later if it's short
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20 * 1024) {
+        Serial.println("[SAVE] internal RAM low, card write postponed");
+        return false;
+    }
+    if (!SD_MMC.exists("/config")) SD_MMC.mkdir("/config");
+    size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
+    File f = SD_MMC.open("/config/screens.bin.tmp", FILE_WRITE);
+    if (!f) { Serial.println("[SAVE] can't open /config/screens.bin.tmp"); return true; }
+    size_t wrote = f.write((const uint8_t *)screen_configs, total);
+    f.flush();
+    f.close();
+    if (wrote == total) {
+        SD_MMC.remove("/config/screens.bin");
+        SD_MMC.rename("/config/screens.bin.tmp", "/config/screens.bin");
+        Serial.printf("[SAVE] screen %d to /config/screens.bin\n", s + 1);
+    } else {
+        SD_MMC.remove("/config/screens.bin.tmp");
+        Serial.printf("[SAVE] short write to card (%u/%u B), original kept\n", (unsigned)wrote, (unsigned)total);
+    }
+    return true;
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -3221,7 +3264,15 @@ void setup_network() {
     config_server.on("/gauges", handle_gauges_page);
     config_server.on("/gauges/ping", []() {
         g_config_page_last_seen = millis();
-        config_server.send(204);
+        // AIS range per screen (-1 if not AIS), so the page follows the
+        // + / - buttons on the display
+        String j = "{\"ais\":[";
+        for (int s = 0; s < NUM_SCREENS; s++) {
+            if (s) j += ",";
+            j += String(screen_configs[s].display_type == DISPLAY_TYPE_AIS ? (int)screen_configs[s].graph_time_range : -1);
+        }
+        j += "]}";
+        config_server.send(200, "application/json", j);
     });
     config_server.on("/gauges/close", []() {
         Serial.println("[CFG] Config page closed (explicit), resuming");

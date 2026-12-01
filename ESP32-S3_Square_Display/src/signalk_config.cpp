@@ -1,6 +1,7 @@
 #include "signalk_config.h"
 #include "network_setup.h"
 #include "screen_config_c_api.h"
+#include "ais_display.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <WebSocketsClient.h>
@@ -503,6 +504,47 @@ void init_sensor_mutex() {
     }
 }
 
+// Our own vessel's context from the server's hello, e.g.
+// "vessels.urn:mrn:imo:mmsi:232042610". Updates with any other context are
+// other vessels (AIS) and must not touch our own values.
+static String g_sk_self_ctx;
+
+// While an AIS screen is showing, also subscribe to other vessels' position,
+// course, speed and name ("" path). Only once our own context is known, so
+// their updates can be told apart from ours. minPeriod keeps a busy area to
+// one update per value per vessel every 2 s.
+static void enqueue_ais_subscription(int screen_1based) {
+    if (g_sk_self_ctx.length() == 0) return;
+    int s = screen_1based - 1;
+    if (s < 0 || s >= NUM_SCREENS || screen_configs[s].display_type != DISPLAY_TYPE_AIS) return;
+    enqueue_outgoing(String("{\"context\":\"vessels.*\",\"subscribe\":["
+        "{\"path\":\"\",\"period\":0},"
+        "{\"path\":\"navigation.position\",\"period\":0,\"minPeriod\":2000},"
+        "{\"path\":\"navigation.courseOverGroundTrue\",\"period\":0,\"minPeriod\":2000},"
+        "{\"path\":\"navigation.speedOverGround\",\"period\":0,\"minPeriod\":2000}]}"));
+}
+
+// An update for another vessel: pass what the AIS plot uses to it
+static void route_ais_delta(const char* ctx, JsonArray updates) {
+    for (JsonVariant update : updates) {
+        for (JsonVariant val : update["values"].as<JsonArray>()) {
+            const char* path = val["path"] | (const char*)NULL;
+            if (!path) continue;
+            JsonVariant v = val["value"];
+            if (path[0] == '\0') {                       // vessel details
+                if (v.is<JsonObject>()) ais_sk_name(ctx, v["name"] | "", v["mmsi"] | "");
+            } else if (strcmp(path, "navigation.position") == 0) {
+                if (v["latitude"].is<double>() && v["longitude"].is<double>())
+                    ais_sk_position(ctx, v["latitude"].as<double>(), v["longitude"].as<double>());
+            } else if (strcmp(path, "navigation.courseOverGroundTrue") == 0) {
+                if (v.is<double>()) ais_sk_cog(ctx, v.as<double>());
+            } else if (strcmp(path, "navigation.speedOverGround") == 0) {
+                if (v.is<double>()) ais_sk_sog(ctx, v.as<double>());
+            }
+        }
+    }
+}
+
 // WebSocket event handler
 static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
     if (type == WStype_CONNECTED) {
@@ -549,6 +591,21 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
             return;
         }
 
+        // Server hello: note our own context, then add the AIS subscription
+        if (doc["self"].is<const char*>() && !doc["updates"].is<JsonArray>()) {
+            g_sk_self_ctx = doc["self"].as<const char*>();
+            enqueue_ais_subscription(ui_get_current_screen());
+            return;
+        }
+
+        // Another vessel's update (AIS) goes to the AIS plot only
+        const char* ctx = doc["context"] | "";
+        if (ctx[0] && g_sk_self_ctx.length() && strcmp(ctx, "vessels.self") != 0 &&
+            !g_sk_self_ctx.equals(ctx)) {
+            if (doc["updates"].is<JsonArray>()) route_ais_delta(ctx, doc["updates"].as<JsonArray>());
+            return;
+        }
+
         if (doc.containsKey("updates")) {
             JsonArray updates = doc["updates"].as<JsonArray>();
             for (JsonVariant update : updates) {
@@ -557,6 +614,7 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
                 for (JsonVariant val : values) {
                     if (!val.containsKey("path") || !val.containsKey("value")) continue;
                     const char* path = val["path"];
+                    if (!path || path[0] == '\0') continue;   // vessel details (name etc.), not a value
 
                     // navigation.position arrives as a JSON object {latitude,longitude}
                     if (strcmp(path, "navigation.position") == 0) {
@@ -883,6 +941,7 @@ void subscribe_to_active_screen(int screen_1based) {
     }
     out += "]}";
     enqueue_outgoing(out);
+    enqueue_ais_subscription(screen_1based);
     Serial.printf("[SK] Subscribed to %d paths for screen %d\n", (int)paths.size(), screen_1based);
 }
 
@@ -927,6 +986,7 @@ void refresh_signalk_subscriptions() {
     // from two cores simultaneously is an unprotected race that crashes the device.
     // flush_outgoing() inside signalk_task will drain the queue safely from Core 0.
     enqueue_outgoing(out);
+    enqueue_ais_subscription(active);
 }
 
 // ── No-data detection ───────────────────────────────────────────────────────
