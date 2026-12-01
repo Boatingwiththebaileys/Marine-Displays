@@ -167,7 +167,7 @@
       <tr><td><b>Needle Styles</b></td><td>Needle colour, width, length and position for gauge screens.</td></tr>
       <tr><td><b>Assets</b></td><td>Upload, download and delete icon images on the SD card.</td></tr>
       <tr><td><b>Network Setup</b></td><td>WiFi, Signal K server, hostname, <b>WiFi wait</b> (how long to look for your WiFi at start-up before switching to the setup hotspot: default 15 seconds, up to 300; the screen is frozen while it looks), and on the NMEA display the data source.</td></tr>
-      <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep and units.</td></tr>
+      <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep, units and <b>No data after</b>.</td></tr>
       <tr><td><b>Firmware Update</b></td><td><b>Check for updates</b> and install them over WiFi, or upload an update file. See <a href="#update">Updating</a>.</td></tr>
     </table></div>
   </section>
@@ -304,7 +304,7 @@
       <li><b>Brightness</b>: turn it down at night to protect night vision.</li>
       <li><b>Screen sleep</b> (Square): always on, or off after 1–30 minutes.</li>
       <li><b>Auto-scroll</b>: off, or move to the next screen every 5–60 seconds.</li>
-      <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual and Quad Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
+      <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual, Quad and Gauge + Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
       <li><b>Units</b>: how Single, Dual and Quad Value displays show values:</li>
     </ul>
     <div class="table-wrap"><table>
@@ -377,7 +377,8 @@
       <tr><td>Screen too dark to read</td><td>Tap the screen 5 times quickly to return to full brightness (touchscreen displays).</td></tr>
       <tr><td>Forgot the display's address</td><td>Swipe down on the screen to see the IP address, or try <code>http://<i>hostname</i>.local</code>.</td></tr>
       <tr><td>NMEA 2000 display shows "No data"</td><td>Check the NMEA 2000 connection and that the network is powered.</td></tr>
-      <tr><td>A value shows --</td><td>No data has arrived for it. Check the path (Signal K) or field (NMEA 2000), and that the data is on your network.</td></tr>
+      <tr><td>A value shows --</td><td>No data has arrived for it, or nothing new has arrived for the <a href="#device">No data after</a> time. Check the path (Signal K) or field (NMEA 2000), and that the data is on your network.</td></tr>
+      <tr><td>A gauge needle keeps disappearing and coming back</td><td>That value only updates now and then, less often than the <a href="#device">No data after</a> time. Choose a longer time on Device Settings (for example 5 minutes for data that arrives about once a minute), or Never.</td></tr>
       <tr><td>Screens show nothing, or the wrong screen type, after switching between Signal K and NMEA 2000 firmware</td><td>The screens were saved by the other firmware. Install again with <b>Erase device</b> ticked, delete the <code>config</code> folder from the card, and set up WiFi and the screens again. See <a href="#update">Backups</a>.</td></tr>
     </table></div>
     <p>Still stuck? <a href="https://github.com/Boatingwiththebaileys/Marine-Displays/issues">Open an issue on GitHub</a>, saying which display you have and what you've tried.</p>
