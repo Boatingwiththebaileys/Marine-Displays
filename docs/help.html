@@ -206,6 +206,7 @@
       <li>Across the top: apparent wind angle (<b>AWA</b>) on the left, apparent wind speed (<b>AWS</b>) in the middle and true wind angle (<b>TWA</b>) on the right. Angles show the side in colour: red <b>P</b> for port, green <b>S</b> for starboard.</li>
       <li>Underneath: true wind speed (<b>TWS</b>) bottom-left and true wind direction (<b>TWD</b>, with M or T for magnetic or true) bottom-right.</li>
       <li>If your network doesn't send true wind, your display works it out from boat speed, heading and GPS, and shows a <b>calc</b> tag next to it.</li>
+      <li><b>Drift</b> (the current) shows in the middle of the boat, with a teal arrow pointing the way the current is pushing you. If your network doesn't send set and drift, your display works them out from heading, speed through the water, and GPS speed and course over ground; it needs all four, or it shows --. The arrow is hidden below about 0.1 kn.</li>
       <li>The two bottom values can show anything else instead, such as depth and speed: enter a path for <b>Bottom-Left</b> or <b>Bottom-Right</b> in the Wind settings. Leave them empty for TWS and TWD.</li>
       <li>On Signal K it uses <code>environment.wind.angleApparent</code> and <code>environment.wind.speedApparent</code>, so no paths need entering. Missing or out-of-date data shows --.</li>
     </ul>
