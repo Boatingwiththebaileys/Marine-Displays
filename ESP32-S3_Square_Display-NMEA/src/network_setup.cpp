@@ -354,14 +354,18 @@ static const N2kField n2k_all_fields[] = {
     N2K_ENGINE2_RPM, N2K_ENGINE2_OIL_PRESSURE, N2K_ENGINE2_OIL_TEMP,
     N2K_ENGINE2_COOLANT_TEMP, N2K_ENGINE2_ALT_VOLTAGE,
     N2K_ENGINE2_FUEL_RATE, N2K_ENGINE2_HOURS, N2K_ENGINE2_EXHAUST_TEMP,
+    N2K_ENGINE2_BOOST, N2K_ENGINE2_TILT_TRIM, N2K_ENGINE2_LOAD, N2K_ENGINE2_TORQUE,
     // Transmission
     N2K_TRANS_GEAR, N2K_TRANS_OIL_PRESSURE, N2K_TRANS_OIL_TEMP,
+    N2K_TRANS2_GEAR, N2K_TRANS2_OIL_PRESSURE, N2K_TRANS2_OIL_TEMP,
     // Trip
-    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
+    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY, N2K_TRIP2_FUEL_USED,
     // Fluid levels
     N2K_FUEL_LEVEL, N2K_FRESHWATER_LEVEL, N2K_WASTEWATER_LEVEL,
     N2K_OIL_LEVEL, N2K_BLACKWATER_LEVEL, N2K_LIVEWELL_LEVEL,
     N2K_FUEL_CAPACITY, N2K_FRESHWATER_CAPACITY,
+    N2K_FUEL2_LEVEL, N2K_FRESHWATER2_LEVEL, N2K_WASTEWATER2_LEVEL, N2K_BLACKWATER2_LEVEL,
+    N2K_FUEL2_CAPACITY, N2K_FRESHWATER2_CAPACITY,
     // Navigation
     N2K_HEADING, N2K_MAGNETIC_DEVIATION, N2K_MAGNETIC_VARIATION_HDG,
     N2K_RATE_OF_TURN, N2K_MAGNETIC_VARIATION,
@@ -390,8 +394,9 @@ static const N2kField n2k_all_fields[] = {
     N2K_RUDDER_POSITION, N2K_TRIM_TAB_PORT, N2K_TRIM_TAB_STBD,
     // Battery / Electrical
     N2K_BATTERY_VOLTAGE, N2K_BATTERY_CURRENT, N2K_BATTERY_TEMPERATURE,
-    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT,
     N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN,
+    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT, N2K_BATTERY2_TEMPERATURE,
+    N2K_BATTERY2_SOC, N2K_BATTERY2_TIME_REMAIN,
     N2K_DC_SOURCE_VOLTAGE, N2K_DC_SOURCE_CURRENT,
     // Time
     N2K_GNSS_DATETIME, N2K_SYSTEM_TIME,
@@ -2536,6 +2541,47 @@ bool save_screen_config_now(int s) {
     return true;
 }
 
+// Data Sources page: which NMEA 2000 device and instance each value is
+// following, refreshed every 2 s from /n2k-sources
+static void handle_sources_page() {
+    String html = "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
+    html += STYLE;
+    html += "<title>Data Sources</title></head><body><div class='container'>";
+    html += "<h2>Data Sources</h2>";
+    html += "<p style='font-size:0.9em'>Each value on your display follows one device. With two of the same "
+            "(two GPSs, two engines) the lowest instance wins, then the lowest device address. "
+            "If that device goes quiet for 10 seconds the display moves to the next one.</p>";
+    html += "<table style='width:100%;border-collapse:collapse;font-size:0.9em'>"
+            "<thead><tr style='text-align:left;border-bottom:1px solid #ccc'>"
+            "<th>Data</th><th>Value</th><th>Device</th><th>Instance</th><th>Last heard</th></tr></thead>"
+            "<tbody id='rows'><tr><td colspan='5'>Waiting for data&hellip;</td></tr></tbody></table>";
+    html += "<p style='margin-top:20px'><a href='/'>&#8592; Back</a></p>";
+    html += "<script>"
+            "function fmt(v,u,n){if(v===null)return '--';"
+            "if(/Latitude|Longitude/.test(n))return v.toFixed(5);"
+            "if(u=='Hz')return Math.round(v*60)+' rpm';"
+            "if(u=='K')return (v-273.15).toFixed(1)+' &deg;C';"
+            "if(u=='ratio')return (v*100).toFixed(0)+' %';"
+            "if(u=='m/s')return (v*1.943844).toFixed(1)+' kn';"
+            "if(u=='rad')return (v*180/Math.PI).toFixed(1)+' &deg;';"
+            "if(u=='Pa')return (v/100).toFixed(0)+' mbar';"
+            "if(u=='m3')return (v*1000).toFixed(0)+' L';"
+            "if(u=='s')return (v/3600).toFixed(1)+' h';"
+            "if(u=='m_depth'||u=='m')return v.toFixed(1)+' m';"
+            "return v.toFixed(Math.abs(v)<1000?1:0)+(u?' '+u:'');}"
+            "function load(){fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){"
+            "var h='';d.sort(function(a,b){return a.name<b.name?-1:1;});"
+            "d.forEach(function(e){var n=e.name.replace(/ \\[.*\\]$/,'');"
+            "var age=e.age_ms<2000?'now':Math.round(e.age_ms/1000)+' s ago';"
+            "h+='<tr style=\"border-bottom:1px solid #eee\"><td>'+n+'</td><td>'+fmt(e.value,e.u,n)+'</td><td>'+e.src+'</td><td>'+e.inst+'</td><td>'+age+'</td></tr>';});"
+            "document.getElementById('rows').innerHTML=h||'<tr><td colspan=5>No NMEA 2000 data heard yet</td></tr>';"
+            "}).catch(function(){});}"
+            "load();setInterval(load,2000);"
+            "</script>";
+    html += "</div></body></html>";
+    config_server.send(200, "text/html", html);
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -2570,6 +2616,7 @@ void handle_root() {
     html += "<button class='tab-btn' onclick=\"location.href='/assets'\">Assets</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/device'\">Device Settings</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/update'\">Firmware Update</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/sources'\">Data Sources</button>";
     html += "</div>"; // root-actions
     html += "<div style='text-align:center;margin-top:18px;font-size:0.8em;color:#888;'>Firmware: " + String(FW_VERSION) + "</div>";
     html += "</div>"; // tab-content
@@ -3305,6 +3352,10 @@ void setup_network() {
     config_server.on("/save-wifi", HTTP_POST, handle_save_wifi);
     config_server.on("/scan-wifi", HTTP_GET, handle_scan_wifi);
     config_server.on("/scan-wifi-results", HTTP_GET, handle_scan_wifi_results);
+    config_server.on("/sources", HTTP_GET, handle_sources_page);
+    config_server.on("/n2k-sources", HTTP_GET, []() {
+        config_server.send(200, "application/json", n2k_sources_json());
+    });
     config_server.on("/n2k-stats", HTTP_GET, []() {
         String json = "{\"pgns\":" + String(get_n2k_msg_count());
         if (n2k_gw_enabled()) {

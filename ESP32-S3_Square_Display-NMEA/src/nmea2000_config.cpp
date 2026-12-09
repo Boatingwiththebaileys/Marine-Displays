@@ -148,6 +148,24 @@ const char* n2k_field_label(N2kField f) {
         case N2K_DC_SOURCE_CURRENT:   return "DC Source Current [127751]";
         // Time
         case N2K_SYSTEM_TIME:         return "Date (UTC) [126992/129029]";
+        // Second tank / bank / engine (instance 1)
+        case N2K_FUEL2_LEVEL:         return "Fuel Level 2 [127505]";
+        case N2K_FUEL2_CAPACITY:      return "Fuel Capacity 2 [127505]";
+        case N2K_FRESHWATER2_LEVEL:   return "Fresh Water Level 2 [127505]";
+        case N2K_FRESHWATER2_CAPACITY:return "Fresh Water Capacity 2 [127505]";
+        case N2K_WASTEWATER2_LEVEL:   return "Waste Water Level 2 [127505]";
+        case N2K_BLACKWATER2_LEVEL:   return "Black Water Level 2 [127505]";
+        case N2K_BATTERY2_SOC:        return "Battery 2 SOC [127506]";
+        case N2K_BATTERY2_TIME_REMAIN:return "Battery 2 Time Remaining [127506]";
+        case N2K_BATTERY2_TEMPERATURE:return "Battery 2 Temperature [127508]";
+        case N2K_ENGINE2_BOOST:       return "Engine 2 Boost [127488]";
+        case N2K_ENGINE2_TILT_TRIM:   return "Engine 2 Tilt / Trim [127488]";
+        case N2K_ENGINE2_LOAD:        return "Engine 2 Load [127489]";
+        case N2K_ENGINE2_TORQUE:      return "Engine 2 Torque [127489]";
+        case N2K_TRANS2_GEAR:         return "Transmission 2 Gear [127493]";
+        case N2K_TRANS2_OIL_PRESSURE: return "Trans 2 Oil Pressure [127493]";
+        case N2K_TRANS2_OIL_TEMP:     return "Trans 2 Oil Temp [127493]";
+        case N2K_TRIP2_FUEL_USED:     return "Trip Fuel Used 2 [127497]";
         default:                      return "None";
     }
 }
@@ -267,6 +285,24 @@ const char* n2k_field_unit(N2kField f) {
         case N2K_DC_SOURCE_CURRENT:   return "A";
         // Time
         case N2K_SYSTEM_TIME:         return "";
+        // Second tank / bank / engine — same units as the first
+        case N2K_FUEL2_LEVEL:         return "ratio";
+        case N2K_FUEL2_CAPACITY:      return "m3";
+        case N2K_FRESHWATER2_LEVEL:   return "ratio";
+        case N2K_FRESHWATER2_CAPACITY:return "m3";
+        case N2K_WASTEWATER2_LEVEL:   return "ratio";
+        case N2K_BLACKWATER2_LEVEL:   return "ratio";
+        case N2K_BATTERY2_SOC:        return "ratio";
+        case N2K_BATTERY2_TIME_REMAIN:return "s";
+        case N2K_BATTERY2_TEMPERATURE:return "K";
+        case N2K_ENGINE2_BOOST:       return "Pa";
+        case N2K_ENGINE2_TILT_TRIM:   return "%";
+        case N2K_ENGINE2_LOAD:        return "%";
+        case N2K_ENGINE2_TORQUE:      return "%";
+        case N2K_TRANS2_GEAR:         return "";
+        case N2K_TRANS2_OIL_PRESSURE: return "Pa";
+        case N2K_TRANS2_OIL_TEMP:     return "K";
+        case N2K_TRIP2_FUEL_USED:     return "L/h";
         default:                      return "";
     }
 }
@@ -398,7 +434,50 @@ N2kField n2k_field_from_stored(const String& stored) {
 // ── Route a decoded value to every gauge/number slot that wants this field ──
 volatile int g_n2k_heading_true = 0;
 
-static void route_value(N2kField field, float value) {
+// ── One source per field ─────────────────────────────────────────────
+// Two GPSs, two depth sounders, or three engines sending the same PGN would
+// otherwise take turns on the same field, so the value jumps about. Each field
+// follows one sender: the lowest instance (tank 0 before tank 1), then the
+// lowest source address. It moves to another sender only when that one has
+// been quiet for N2K_LOCK_TIMEOUT_MS. Runs on the N2K task only.
+#define N2K_LOCK_TIMEOUT_MS 10000UL
+struct N2kLock { uint16_t key; uint32_t ms; };
+static N2kLock g_n2k_lock[N2K_FIELD_COUNT];
+static uint8_t g_cur_src  = 0;   // source address of the message being handled
+static uint8_t g_cur_inst = 0;   // its instance (engine, tank, battery...), 0 if none
+
+static bool n2k_accept(N2kField field) {
+    if ((int)field <= 0 || (int)field >= N2K_FIELD_COUNT) return true;
+    N2kLock& l = g_n2k_lock[field];
+    uint16_t key = ((uint16_t)g_cur_inst << 8) | g_cur_src;
+    uint32_t now = millis();
+    if (l.ms == 0 || key <= l.key || now - l.ms > N2K_LOCK_TIMEOUT_MS) {
+        l.key = key;
+        l.ms = now ? now : 1;
+        return true;
+    }
+    return false;
+}
+
+String n2k_sources_json() {
+    String j = "[";
+    uint32_t now = millis();
+    for (int f = 1; f < N2K_FIELD_COUNT; f++) {
+        const N2kLock& l = g_n2k_lock[f];
+        if (l.ms == 0) continue;
+        if (j.length() > 1) j += ",";
+        j += "{\"f\":" + String(f) + ",\"name\":\"" + String(n2k_field_label((N2kField)f)) + "\"";
+        j += ",\"src\":" + String(l.key & 0xFF) + ",\"inst\":" + String(l.key >> 8);
+        j += ",\"age_ms\":" + String(now - l.ms);
+        j += ",\"u\":\"" + String(n2k_field_unit((N2kField)f)) + "\"";
+        float v = get_sensor_value_by_path(String(f));
+        j += ",\"value\":" + (isnan(v) ? String("null") : String(v, 6)) + "}";
+    }
+    return j + "]";
+}
+
+static bool route_value(N2kField field, float value) {
+    if (!n2k_accept(field)) return false;
     // Check the 10 gauge parameter slots
     for (int i = 0; i < TOTAL_PARAMS; i++) {
         String path = get_signalk_path_by_index(i);
@@ -421,6 +500,16 @@ static void route_value(N2kField field, float value) {
         if (bracket > 0) lbl = lbl.substring(0, bracket);
         set_sensor_description_by_path(key, lbl);
     }
+    return true;
+}
+
+// Instance 1 (second engine, tank or battery bank) fills its own "2" field
+// and also counts for the first field, so a boat whose only water tank is
+// instance 1 still sees it there. With instance 0 present, 0 wins the first
+// field (lowest instance) and 1 shows only in the "2" field.
+static void route_inst(N2kField first, N2kField second, float value) {
+    if (g_cur_inst == 1) route_value(second, value);
+    route_value(first, value);
 }
 
 // ── PGN Handlers ─────────────────────────────────────────────────────
@@ -430,12 +519,13 @@ static void handle_engine_rapid(const tN2kMsg& msg) {          // PGN 127488
     double rpm, boost;
     int8_t tilt;
     if (ParseN2kEngineParamRapid(msg, instance, rpm, boost, tilt)) {
-        bool eng2 = (instance == 1);
+        // Instance 1 also has its own Engine 2 fields (see route_inst)
+        g_cur_inst = instance;
         // The library gives RPM; these fields are Hz (revolutions per second,
         // like Signal K) and unit conversion turns them back into RPM.
-        if (!N2kIsNA(rpm))   route_value(eng2 ? N2K_ENGINE2_RPM : N2K_ENGINE_RPM, (float)(rpm / 60.0));
-        if (!N2kIsNA(boost)) route_value(N2K_ENGINE_BOOST, (float)boost);
-        if (tilt != N2kInt8NA) route_value(N2K_ENGINE_TILT_TRIM, (float)tilt);
+        if (!N2kIsNA(rpm))   route_inst(N2K_ENGINE_RPM, N2K_ENGINE2_RPM, (float)(rpm / 60.0));
+        if (!N2kIsNA(boost)) route_inst(N2K_ENGINE_BOOST, N2K_ENGINE2_BOOST, (float)boost);
+        if (tilt != N2kInt8NA) route_inst(N2K_ENGINE_TILT_TRIM, N2K_ENGINE2_TILT_TRIM, (float)tilt);
     }
 }
 
@@ -448,15 +538,15 @@ static void handle_engine_dynamic(const tN2kMsg& msg) {        // PGN 127489
     if (ParseN2kEngineDynamicParam(msg, instance,
             oilP, oilT, coolT, altV, fuelR, hours,
             coolP, fuelP, load, torque, st1, st2)) {
-        bool eng2 = (instance == 1);
-        if (!N2kIsNA(oilP))  route_value(eng2 ? N2K_ENGINE2_OIL_PRESSURE : N2K_OIL_PRESSURE, (float)oilP);
-        if (!N2kIsNA(oilT))  route_value(eng2 ? N2K_ENGINE2_OIL_TEMP : N2K_OIL_TEMPERATURE, (float)oilT);
-        if (!N2kIsNA(coolT)) route_value(eng2 ? N2K_ENGINE2_COOLANT_TEMP : N2K_COOLANT_TEMPERATURE, (float)coolT);
-        if (!N2kIsNA(altV))  route_value(eng2 ? N2K_ENGINE2_ALT_VOLTAGE : N2K_ALT_VOLTAGE, (float)altV);
-        if (!N2kIsNA(fuelR)) route_value(eng2 ? N2K_ENGINE2_FUEL_RATE : N2K_FUEL_RATE, (float)fuelR);
-        if (!N2kIsNA(hours)) route_value(eng2 ? N2K_ENGINE2_HOURS : N2K_ENGINE_HOURS, (float)hours);
-        if (load != N2kInt8NA) route_value(N2K_ENGINE_LOAD, (float)load);
-        if (torque != N2kInt8NA) route_value(N2K_ENGINE_TORQUE, (float)torque);
+        g_cur_inst = instance;
+        if (!N2kIsNA(oilP))  route_inst(N2K_OIL_PRESSURE, N2K_ENGINE2_OIL_PRESSURE, (float)oilP);
+        if (!N2kIsNA(oilT))  route_inst(N2K_OIL_TEMPERATURE, N2K_ENGINE2_OIL_TEMP, (float)oilT);
+        if (!N2kIsNA(coolT)) route_inst(N2K_COOLANT_TEMPERATURE, N2K_ENGINE2_COOLANT_TEMP, (float)coolT);
+        if (!N2kIsNA(altV))  route_inst(N2K_ALT_VOLTAGE, N2K_ENGINE2_ALT_VOLTAGE, (float)altV);
+        if (!N2kIsNA(fuelR)) route_inst(N2K_FUEL_RATE, N2K_ENGINE2_FUEL_RATE, (float)fuelR);
+        if (!N2kIsNA(hours)) route_inst(N2K_ENGINE_HOURS, N2K_ENGINE2_HOURS, (float)hours);
+        if (load != N2kInt8NA) route_inst(N2K_ENGINE_LOAD, N2K_ENGINE2_LOAD, (float)load);
+        if (torque != N2kInt8NA) route_inst(N2K_ENGINE_TORQUE, N2K_ENGINE2_TORQUE, (float)torque);
     }
 }
 
@@ -466,9 +556,10 @@ static void handle_transmission(const tN2kMsg& msg) {          // PGN 127493
     double oilP, oilT;
     unsigned char discrete;
     if (ParseN2kTransmissionParameters(msg, instance, gear, oilP, oilT, discrete)) {
-        route_value(N2K_TRANS_GEAR, (float)gear);
-        if (!N2kIsNA(oilP)) route_value(N2K_TRANS_OIL_PRESSURE, (float)oilP);
-        if (!N2kIsNA(oilT)) route_value(N2K_TRANS_OIL_TEMP, (float)oilT);
+        g_cur_inst = instance;
+        route_inst(N2K_TRANS_GEAR, N2K_TRANS2_GEAR, (float)gear);
+        if (!N2kIsNA(oilP)) route_inst(N2K_TRANS_OIL_PRESSURE, N2K_TRANS2_OIL_PRESSURE, (float)oilP);
+        if (!N2kIsNA(oilT)) route_inst(N2K_TRANS_OIL_TEMP, N2K_TRANS2_OIL_TEMP, (float)oilT);
     }
 }
 
@@ -476,7 +567,8 @@ static void handle_engine_trip(const tN2kMsg& msg) {            // PGN 127497
     unsigned char instance;
     double tripFuel, avgRate, ecoRate, instantEco;
     if (ParseN2kEngineTripParameters(msg, instance, tripFuel, avgRate, ecoRate, instantEco)) {
-        if (!N2kIsNA(tripFuel)) route_value(N2K_TRIP_FUEL_USED, (float)tripFuel);
+        g_cur_inst = instance;
+        if (!N2kIsNA(tripFuel)) route_inst(N2K_TRIP_FUEL_USED, N2K_TRIP2_FUEL_USED, (float)tripFuel);
         if (!N2kIsNA(avgRate))  route_value(N2K_FUEL_RATE_AVG, (float)avgRate);
         if (!N2kIsNA(ecoRate))  route_value(N2K_FUEL_RATE_ECONOMY, (float)ecoRate);
     }
@@ -487,15 +579,17 @@ static void handle_fluid_level(const tN2kMsg& msg) {           // PGN 127505
     tN2kFluidType type;
     double level, capacity;
     if (ParseN2kFluidLevel(msg, instance, type, level, capacity)) {
+        // Instance 1 also has its own "2" fields (see route_inst)
+        g_cur_inst = instance;
         if (!N2kIsNA(level)) {
             // The library gives level in percent (0-100); these fields are a
             // ratio (0-1, like Signal K) and are shown as % by unit conversion.
             level /= 100.0;
             switch (type) {
-                case N2kft_Fuel:       route_value(N2K_FUEL_LEVEL, (float)level); break;
-                case N2kft_Water:      route_value(N2K_FRESHWATER_LEVEL, (float)level); break;
-                case N2kft_GrayWater:  route_value(N2K_WASTEWATER_LEVEL, (float)level); break;
-                case N2kft_BlackWater: route_value(N2K_BLACKWATER_LEVEL, (float)level); break;
+                case N2kft_Fuel:       route_inst(N2K_FUEL_LEVEL, N2K_FUEL2_LEVEL, (float)level); break;
+                case N2kft_Water:      route_inst(N2K_FRESHWATER_LEVEL, N2K_FRESHWATER2_LEVEL, (float)level); break;
+                case N2kft_GrayWater:  route_inst(N2K_WASTEWATER_LEVEL, N2K_WASTEWATER2_LEVEL, (float)level); break;
+                case N2kft_BlackWater: route_inst(N2K_BLACKWATER_LEVEL, N2K_BLACKWATER2_LEVEL, (float)level); break;
                 case N2kft_LiveWell:   route_value(N2K_LIVEWELL_LEVEL, (float)level); break;
                 case N2kft_Oil:        route_value(N2K_OIL_LEVEL, (float)level); break;
                 default: break;
@@ -505,8 +599,8 @@ static void handle_fluid_level(const tN2kMsg& msg) {           // PGN 127505
             // The library gives capacity in litres; these fields are m3
             // (like Signal K) and unit conversion turns them back into L / gal.
             capacity /= 1000.0;
-            if (type == N2kft_Fuel) route_value(N2K_FUEL_CAPACITY, (float)capacity);
-            if (type == N2kft_Water) route_value(N2K_FRESHWATER_CAPACITY, (float)capacity);
+            if (type == N2kft_Fuel)  route_inst(N2K_FUEL_CAPACITY, N2K_FUEL2_CAPACITY, (float)capacity);
+            if (type == N2kft_Water) route_inst(N2K_FRESHWATER_CAPACITY, N2K_FRESHWATER2_CAPACITY, (float)capacity);
         }
     }
 }
@@ -524,8 +618,8 @@ static void handle_heading(const tN2kMsg& msg) {               // PGN 127250
     tN2kHeadingReference ref;
     if (ParseN2kHeading(msg, sid, heading, deviation, variation, ref)) {
         if (!N2kIsNA(heading)) {
-            g_n2k_heading_true = (ref == N2khr_true) ? 1 : 0;
-            route_value(N2K_HEADING, (float)(heading * 180.0 / PI));
+            if (route_value(N2K_HEADING, (float)(heading * 180.0 / PI)))
+                g_n2k_heading_true = (ref == N2khr_true) ? 1 : 0;
         }
         if (!N2kIsNA(deviation)) route_value(N2K_MAGNETIC_DEVIATION, (float)deviation);
         if (!N2kIsNA(variation)) route_value(N2K_MAGNETIC_VARIATION_HDG, (float)variation);
@@ -565,8 +659,9 @@ static void handle_dc_status(const tN2kMsg& msg) {             // PGN 127506
     tN2kDCType dcType;
     double timeRemain, ripple, capacity;
     if (ParseN2kDCStatus(msg, sid, dcInst, dcType, soc, soh, timeRemain, ripple, capacity)) {
-        if (soc != 0xFF)           route_value(N2K_BATTERY_SOC, (float)soc / 100.0f);
-        if (!N2kIsNA(timeRemain))  route_value(N2K_BATTERY_TIME_REMAIN, (float)timeRemain);
+        g_cur_inst = dcInst;
+        if (soc != 0xFF)           route_inst(N2K_BATTERY_SOC, N2K_BATTERY2_SOC, (float)soc / 100.0f);
+        if (!N2kIsNA(timeRemain))  route_inst(N2K_BATTERY_TIME_REMAIN, N2K_BATTERY2_TIME_REMAIN, (float)timeRemain);
     }
 }
 
@@ -575,10 +670,10 @@ static void handle_battery(const tN2kMsg& msg) {               // PGN 127508
     double voltage, current, temperature;
     unsigned char sid;
     if (ParseN2kDCBatStatus(msg, instance, voltage, current, temperature, sid)) {
-        bool bank2 = (instance == 1);
-        if (!N2kIsNA(voltage))     route_value(bank2 ? N2K_BATTERY2_VOLTAGE : N2K_BATTERY_VOLTAGE, (float)voltage);
-        if (!N2kIsNA(current))     route_value(bank2 ? N2K_BATTERY2_CURRENT : N2K_BATTERY_CURRENT, (float)current);
-        if (!N2kIsNA(temperature)) route_value(N2K_BATTERY_TEMPERATURE, (float)temperature);
+        g_cur_inst = instance;
+        if (!N2kIsNA(voltage))     route_inst(N2K_BATTERY_VOLTAGE, N2K_BATTERY2_VOLTAGE, (float)voltage);
+        if (!N2kIsNA(current))     route_inst(N2K_BATTERY_CURRENT, N2K_BATTERY2_CURRENT, (float)current);
+        if (!N2kIsNA(temperature)) route_inst(N2K_BATTERY_TEMPERATURE, N2K_BATTERY2_TEMPERATURE, (float)temperature);
     }
 }
 
@@ -586,6 +681,7 @@ static void handle_dc_voltage_current(const tN2kMsg& msg) {    // PGN 127751
     unsigned char instance, sid;
     double voltage, current;
     if (ParseN2kDCVoltageCurrent(msg, instance, voltage, current, sid)) {
+        g_cur_inst = instance;
         if (!N2kIsNA(voltage)) route_value(N2K_DC_SOURCE_VOLTAGE, (float)voltage);
         if (!N2kIsNA(current)) route_value(N2K_DC_SOURCE_CURRENT, (float)current);
     }
@@ -633,14 +729,9 @@ static void handle_distance_log(const tN2kMsg& msg) {          // PGN 128275
 static void handle_position_rapid(const tN2kMsg& msg) {        // PGN 129025
     double lat, lon;
     if (ParseN2kPositionRapid(msg, lat, lon)) {
-        if (!N2kIsNA(lat)) {
-            g_nav_latitude  = (float)lat;
-            route_value(N2K_LATITUDE, (float)lat);
-        }
-        if (!N2kIsNA(lon)) {
-            g_nav_longitude = (float)lon;
-            route_value(N2K_LONGITUDE, (float)lon);
-        }
+        // Own position (AIS, Anchor) follows the same GPS as the Latitude field
+        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  g_nav_latitude  = (float)lat;
+        if (!N2kIsNA(lon) && route_value(N2K_LONGITUDE, (float)lon)) g_nav_longitude = (float)lon;
     }
 }
 
@@ -682,8 +773,8 @@ static void handle_gnss(const tN2kMsg& msg) {                  // PGN 129029
                      t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                      t.tm_hour, t.tm_min, t.tm_sec);
         }
-        if (!N2kIsNA(lat)) g_nav_latitude  = (float)lat;
-        if (!N2kIsNA(lon)) g_nav_longitude = (float)lon;
+        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  g_nav_latitude  = (float)lat;
+        if (!N2kIsNA(lon) && route_value(N2K_LONGITUDE, (float)lon)) g_nav_longitude = (float)lon;
         if (!N2kIsNA(alt)) route_value(N2K_GNSS_ALTITUDE, (float)alt);
         route_value(N2K_GNSS_SATELLITES, (float)nSatellites);
         if (!N2kIsNA(hdop)) route_value(N2K_GNSS_HDOP, (float)hdop);
@@ -778,6 +869,7 @@ static void handle_temperature(const tN2kMsg& msg) {           // PGN 130312
     tN2kTempSource source;
     double actual, setTemp;
     if (ParseN2kTemperature(msg, sid, instance, source, actual, setTemp)) {
+        g_cur_inst = instance;
         if (!N2kIsNA(actual)) {
             if (source == N2kts_ExhaustGasTemperature)
                 route_value(N2K_EXHAUST_TEMPERATURE, (float)actual);
@@ -795,6 +887,7 @@ static void handle_pressure(const tN2kMsg& msg) {              // PGN 130314
     tN2kPressureSource source;
     double pressure;
     if (ParseN2kPressure(msg, sid, instance, source, pressure)) {
+        g_cur_inst = instance;
         if (!N2kIsNA(pressure)) {
             if (source == N2kps_Atmospheric)
                 route_value(N2K_ATMOSPHERIC_PRESSURE, (float)pressure);
@@ -809,6 +902,7 @@ static void handle_temperature_ext(const tN2kMsg& msg) {       // PGN 130316
     tN2kTempSource source;
     double actual, setTemp;
     if (ParseN2kTemperatureExt(msg, sid, instance, source, actual, setTemp)) {
+        g_cur_inst = instance;
         if (!N2kIsNA(actual)) {
             switch (source) {
                 case N2kts_SeaTemperature:                  route_value(N2K_SEA_TEMPERATURE,         (float)actual); break;
@@ -949,6 +1043,8 @@ static void handle_ais_class_b_static_b(const tN2kMsg& msg) {  // PGN 129810
 // ── Dispatch incoming NMEA 2000 messages ─────────────────────────────
 static void handle_n2k_msg(const tN2kMsg& msg) {
     n2k_msg_count++;
+    g_cur_src  = msg.Source;
+    g_cur_inst = 0;
     switch (msg.PGN) {
         case 126992: handle_system_time(msg);       break;
         case 127245: handle_rudder(msg);            break;
