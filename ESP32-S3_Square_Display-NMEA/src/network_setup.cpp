@@ -1079,13 +1079,57 @@ void handle_gauges_page() {
     // Fragments now emit empty <select class="n2k-sel" data-val="..."> elements.
     // populateN2kSelects() fills them after each fragment is injected into the DOM,
     // eliminating 3-12 KB of repeated <option> markup from every fragment response.
-    html += "var N2K_OPTS_HTML='<option value=\"0\">-- None --</option>";
+    // Fields the display has heard on the network (from /n2k-sources) are listed
+    // first under "On your network"; the rest stay below under "Not heard yet",
+    // so a screen can still be set up before the display is on the boat.
+    html += "var N2K_F=[";
     for (int i = 0; i < n2k_all_fields_count; ++i) {
         N2kField f = n2k_all_fields[i];
-        html += "<option value=\""; html += (int)f; html += "\">";
-        html += n2k_field_label(f); html += "</option>";
+        if (i) html += ",";
+        html += "["; html += (int)f; html += ",\""; html += n2k_field_label(f); html += "\"]";
     }
-    html += "<option value=\"__custom__\">Custom path...</option>';\n";
+    html += "];\n";
+    html += "function n2kOpts(heard){\n";
+    html += "  var on='',off='';\n";
+    html += "  var non=0,noff=0;\n";
+    html += "  for(var i=0;i<N2K_F.length;i++){var v=N2K_F[i][0],l=N2K_F[i][1];if(heard&&heard[v]){on+='<option value=\"'+v+'\">&#10003; '+l+'</option>';non++;}else{off+='<option value=\"'+v+'\">'+l+'</option>';noff++;}}\n";
+    html += "  var h='<option value=\"0\">-- None --</option>';\n";
+    html += "  h+=on?'<optgroup label=\"&#10003; On your network ('+non+')\">'+on+'</optgroup><optgroup label=\"Not heard yet ('+noff+')\">'+off+'</optgroup>':off;\n";
+    html += "  return h+'<option value=\"__custom__\">Custom path...</option>';\n";
+    html += "}\n";
+    html += "var N2K_OPTS_HTML=n2kOpts(null);\n";
+    // Line under each dropdown: green if the chosen field is on the network,
+    // amber if not. Hidden until the heard list has arrived.
+    html += "var N2K_HEARD=null;\n";
+    html += "function n2kHint(sel){\n";
+    html += "  var t=document.getElementById(sel.id.replace(/_s$/,'_t'))||sel;\n";
+    html += "  var h=t.nextElementSibling;\n";
+    html += "  if(!h||h.className!=='n2k-hint'){h=document.createElement('div');h.className='n2k-hint';h.style.cssText='font-size:0.85em;font-weight:600;margin:3px 0 6px';t.parentNode.insertBefore(h,t.nextSibling);}\n";
+    html += "  var v=sel.value;\n";
+    html += "  if(!N2K_HEARD||v==='0'||v==='__custom__'){h.style.display='none';return;}\n";
+    html += "  h.style.display='block';\n";
+    html += "  if(N2K_HEARD[v]){h.innerHTML='&#10003; On your network';h.style.color='#1a7f37';}\n";
+    html += "  else{h.innerHTML='&#9888; Not heard on your network yet';h.style.color='#b26a00';}\n";
+    html += "}\n";
+    html += "document.addEventListener('change',function(e){if(e.target.classList&&e.target.classList.contains('n2k-sel'))n2kHint(e.target);});\n";
+    // Re-fill dropdowns already on the page (including parked tabs), keeping
+    // whatever each one currently has selected.
+    html += "function regroupN2k(root){\n";
+    html += "  var sels=root.querySelectorAll('.n2k-sel');\n";
+    html += "  for(var i=0;i<sels.length;i++){var v=sels[i].value;if(!sels[i].options.length)continue;sels[i].innerHTML=N2K_OPTS_HTML;sels[i].value=v;n2kHint(sels[i]);}\n";
+    html += "}\n";
+    // Asked for once the page has settled (the server handles one request at
+    // a time and drops some while the page is loading), retried if dropped.
+    html += "function loadHeard(n){\n";
+    html += "  fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){\n";
+    html += "    if(!d.length)return;\n";
+    html += "    var m={};for(var i=0;i<d.length;i++)m[d[i].f]=1;\n";
+    html += "    N2K_HEARD=m;N2K_OPTS_HTML=n2kOpts(m);\n";
+    html += "    regroupN2k(document);\n";
+    html += "    for(var k in tabNodes)regroupN2k(tabNodes[k]);\n";
+    html += "  }).catch(function(){if(n<5)setTimeout(function(){loadHeard(n+1);},1500);});\n";
+    html += "}\n";
+    html += "setTimeout(function(){loadHeard(0);},1500);\n";
 
     // Populate all .n2k-sel selects within a given DOM root element.
     // Reads the data-val attribute to set the correct initial selection,
@@ -1105,6 +1149,7 @@ void handle_gauges_page() {
     html += "      if(txt){txt.style.display='inline-block';txt.value=val;}\n";
     html += "      if(hid)hid.value=val;\n";
     html += "    }\n";
+    html += "    n2kHint(sel);\n";
     html += "  }\n";
     html += "}\n";
 

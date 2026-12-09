@@ -169,6 +169,7 @@
       <tr><td><b>Network Setup</b></td><td>WiFi, Signal K server, hostname, <b>WiFi wait</b> (how long to look for your WiFi at start-up before switching to the setup hotspot: default 15 seconds, up to 300; the screen is frozen while it looks), and on the NMEA display the data source.</td></tr>
       <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep, units and <b>No data after</b>.</td></tr>
       <tr><td><b>Firmware Update</b></td><td><b>Check for updates</b> and install them over WiFi, or upload an update file. See <a href="#update">Updating</a>.</td></tr>
+      <tr><td><b>Data Sources</b></td><td>NMEA 2000 display only: every value your display is receiving, and which device it comes from. See <a href="#nmea">NMEA 2000 display</a>.</td></tr>
     </table></div>
   </section>
 
@@ -327,6 +328,20 @@
       <li><b>Network Setup</b> shows a live count of NMEA 2000 messages received, which is a quick check that the bus is connected.</li>
       <li>The display only listens; it never sends anything onto the NMEA 2000 bus.</li>
       <li><b>Time (UTC)</b> and <b>Date (UTC)</b> come from your GPS (PGN 126992 or 129029).</li>
+    </ul>
+    <h3>What's on your network</h3>
+    <p>When you choose a field for a screen, the list shows what your display has heard on the network:</p>
+    <ul>
+      <li>Fields it is receiving are at the top under <b>✓ On your network</b>, each with a ✓. Everything else is below under <b>Not heard yet</b>, so you can still set up a screen before your display is on the boat.</li>
+      <li>Under each choice a line says <b style="color:#1a7f37">✓ On your network</b> or <b style="color:#b26a00">⚠ Not heard on your network yet</b>.</li>
+      <li>The list covers what has arrived since your display started. If a device was switched on later, reload the page.</li>
+    </ul>
+    <p>The <b>Data Sources</b> page (on the home page) lists every value your display is receiving, with the device it comes from, its instance and when it was last heard.</p>
+    <h3>Two engines, tanks, batteries or GPSs</h3>
+    <ul>
+      <li><b>Second engine, tank or battery bank</b> (instance 1): choose the fields ending in <b>2</b>, for example <b>Engine 2 RPM</b>, <b>Fuel Level 2</b> or <b>Battery 2 SOC</b>. The normal fields show instance 0.</li>
+      <li>If you only have one and it is set to instance 1, it shows in both the normal field and the <b>2</b> field.</li>
+      <li><b>Two of the same device</b> (two GPSs, two depth sounders): each value follows one device, the one with the lowest instance and then the lowest address. If that device goes quiet for 10 seconds, your display moves to the other one, and goes back when the first returns. Data Sources shows which device is in use.</li>
     </ul>
     <h3>Data from a WiFi gateway</h3>
     <p>Instead of a cable to the NMEA 2000 bus, your display can take the same data from a WiFi gateway (Yacht Devices, Actisense or SeaSmart). Both are set on the <b>Network Setup</b> page:</p>
