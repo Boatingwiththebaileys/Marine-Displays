@@ -11,7 +11,7 @@ It features:
 - some other fixes (see below)
 
 Differences from the 4 inch board:
-- **no buzzer** so alerts make no sound. Gauges use icon colours, and the anchor alarm flashes a red banner over every screen and turns the screen back on if it has timed out.
+- **no buzzer** so alarms make no sound. Instead a red banner flashes over every screen, and the screen comes back on if it has timed out.
 - **backlight** is on/off only (no dimming).
 - **no real-time clock** so time comes from Signal K / NMEA 2000 and is only kept while the display is powered.
 - **no onboard motion sensor** so an [I2C 9-degree-of-freedom IMU](https://www.adafruit.com/product/4554) is integrated as an example.
@@ -57,6 +57,7 @@ Differences from the 4 inch board:
 
 - **Anchor alarm** — works from any screen and after a restart, warns if the GPS stops, and ignores stray GPS fixes.
 - **AIS** — keeps the nearest 50 vessels (it stopped at the first 20 heard) and drops those not heard from for 10 minutes.
+- **Low and high alarms** — limits, gauge zones and dial sectors with their alarm enabled now show on the same flashing banner, whichever screen is up. They did nothing on this board, which has no buzzer. Tap the banner to dismiss one until the value has been back inside its limit for 30 seconds. The Buzzer settings are gone, and limits are always in the units the screen shows.
 - **Number screen** — no longer loses its unit and label when the same field is also chosen for a gauge.
 - **WiFi** — rejoins by itself if the connection drops, such as when the router restarts.
 - **Saving Network Setup** — no longer blanks the Signal K server.

@@ -76,7 +76,7 @@ typedef struct __attribute__((packed)) {
 	uint8_t smoothing;                // needle: 0 off, 1 light, 2 heavy
 	uint8_t face_opa;                 // face, 0-100 %
 	uint8_t sector_on;                // bit k: sector k shown
-	uint8_t sector_buz;               // bit k: the buzzer sounds while the value is in sector k
+	uint8_t sector_buz;               // bit k: alarm while the value is in sector k
 	char bg_color[8], face_color[8], bezel_color[8], track_color[8];
 	char tick_color[8], needle_color[8], value_color[8], hub_color[8];
 	DialSector sector[DIAL_SECTORS];
@@ -156,7 +156,7 @@ typedef struct {
 	float max[2][5];                 // max for each zone
 	char color[2][5][8];             // color hex for each zone
 	int transparent[2][5];           // transparency for each zone
-	int buzzer[2][5];                // buzzer enabled for each zone
+	int buzzer[2][5];                // alarm enabled for each zone (the 4" board sounds a buzzer)
 	uint8_t display_type;            // DisplayType: 0=Gauge, 1=Number, 2=Dual
 	// Number display settings (background uses background_path: empty/"Default"=default, bin path=file, "Custom Color"=use color)
 	char number_bg_color[8];         // Hex color (e.g., "#FF0000") when background_path is "Custom Color"
@@ -204,8 +204,8 @@ typedef struct {
 	char multi_font_color[MULTI_EXTRA_SLOTS][8];  // #RRGGBB
 	float multi_low[MULTI_EXTRA_SLOTS];           // low alarm threshold
 	float multi_high[MULTI_EXTRA_SLOTS];          // high alarm threshold
-	uint8_t multi_low_buz[MULTI_EXTRA_SLOTS];     // 1 = low alarm sounds the buzzer
-	uint8_t multi_high_buz[MULTI_EXTRA_SLOTS];    // 1 = high alarm sounds the buzzer
+	uint8_t multi_low_buz[MULTI_EXTRA_SLOTS];     // 1 = low alarm enabled
+	uint8_t multi_high_buz[MULTI_EXTRA_SLOTS];    // 1 = high alarm enabled
 	// ── Added for the Navigation screen ──────────────────────────────────
 	char nav_path[NAV_BASE_FIELDS][128];          // N2K field id or Signal K path; "" / "0" = none
 	char nav_color[NAV_BASE_FIELDS][8];           // #RRGGBB for the field's value
@@ -312,7 +312,7 @@ static inline int dial_count(int display_type) {
 	return display_type == DISPLAY_TYPE_DIAL2 ? 2 : display_type == DISPLAY_TYPE_DIAL ? 1 : 0;
 }
 
-// The first shown sector with its buzzer on that v is in; -1 = none (or v is NAN)
+// The first shown sector with its alarm on that v is in; -1 = none (or v is NAN)
 static inline int dial_alarm_sector(const DialConfig* d, float v) {
 	if (d->magic != DIAL_MAGIC || v != v) return -1;
 	for (int k = 0; k < DIAL_SECTORS; k++) {

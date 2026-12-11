@@ -121,8 +121,6 @@ static AnchorGps g_gps[NUM_SCREENS];            // position, bad fixes left out
 enum AnchorAlarmKind { AA_NONE = 0, AA_OUTSIDE, AA_NO_GPS };
 static AnchorAlarmKind g_alarm_kind = AA_NONE;
 static float g_alarm_dist = NAN;
-static lv_obj_t* g_banner = NULL;
-static lv_obj_t* g_banner_lbl = NULL;
 
 // What the map shows: it's only redrawn when one of these changes
 struct AnchorDrawKey {
@@ -633,46 +631,11 @@ void anchor_alarm_check(int n, float lat, float lon, uint32_t pos_ms) {
     if (g_alarm_kind == AA_NONE && kind != AA_NONE) { g_alarm_kind = kind; g_alarm_dist = dist_m; }
 }
 
-bool anchor_alarm_active() { return g_alarm_kind != AA_NONE; }
-
-// Across the full width in large text, swapping between white on red and red
-// on white: with no buzzer, it has to catch the eye. Touches pass through it,
-// so the screens can still be swiped and ALARM ON switched off.
-void anchor_alarm_banner_update() {
-    static int shown_phase = -1;    // -1 = hidden
-    if (g_alarm_kind == AA_NONE) {
-        if (g_banner && shown_phase >= 0) lv_obj_add_flag(g_banner, LV_OBJ_FLAG_HIDDEN);
-        shown_phase = -1;
-        return;
-    }
-    if (!g_banner) {
-        g_banner = lv_obj_create(lv_layer_top());
-        if (!g_banner) return;
-        lv_obj_remove_style_all(g_banner);
-        lv_obj_set_size(g_banner, SCR_W, 84);
-        lv_obj_set_pos(g_banner, 0, 0);
-        lv_obj_set_style_bg_opa(g_banner, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(g_banner, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        g_banner_lbl = lv_label_create(g_banner);
-        lv_obj_set_style_text_font(g_banner_lbl, &inter_48, 0);
-        lv_obj_center(g_banner_lbl);
-    }
-    char buf[40];
-    if (g_alarm_kind == AA_NO_GPS) snprintf(buf, sizeof(buf), "ANCHOR ALARM: NO GPS");
-    else snprintf(buf, sizeof(buf), "ANCHOR ALARM: %.0f m", g_alarm_dist);
-    lv_label_set_text(g_banner_lbl, buf);      // only redraws if it changed
-
-    // Change the styles only when the colours swap, so it redraws twice a second at most
-    const int phase = (millis() / 500) % 2;
-    if (phase == shown_phase) return;
-    const lv_color_t red = lv_color_make(200, 0, 0);
-    lv_obj_set_style_bg_color(g_banner, phase ? lv_color_white() : red, 0);
-    lv_obj_set_style_text_color(g_banner_lbl, phase ? red : lv_color_white(), 0);
-    if (shown_phase < 0) {
-        lv_obj_clear_flag(g_banner, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(g_banner);
-    }
-    shown_phase = phase;
+bool anchor_alarm_text(char* buf, size_t n) {
+    if (g_alarm_kind == AA_NONE) return false;
+    if (g_alarm_kind == AA_NO_GPS) snprintf(buf, n, "ANCHOR ALARM: NO GPS");
+    else snprintf(buf, n, "ANCHOR ALARM: %.0f m", g_alarm_dist);
+    return true;
 }
 
 // ── Update (called every loop tick) ─────────────────────────────────────────

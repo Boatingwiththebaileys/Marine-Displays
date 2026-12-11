@@ -429,6 +429,25 @@ static const N2kField n2k_all_fields[] = {
 };
 static const int n2k_all_fields_count = sizeof(n2k_all_fields) / sizeof(n2k_all_fields[0]);
 
+static const char* const ALARM_HELP = "a red banner flashes over every screen, and the backlight comes on,";
+
+// Under a value's low / high alarm limits: what they do, and their unit
+static void alarm_note(String& out, const char* path) {
+    const uint16_t id = data_field_id_from_stored(path);
+    String unit;
+    if (id) {
+        const String p = String((int)id), si = data_field_unit(id);
+        convert_unit(0.0f, si, p, unit);
+        const int kind = data_field_angle_kind(p, si);
+        if (kind == DATA_ANGLE_BEARING || kind == DATA_ANGLE_PLAIN) unit = "&deg;";
+    }
+    out += "<small style='color:#888'>While the value is past an enabled limit, ";
+    out += ALARM_HELP;
+    out += " until it's back or you tap the banner. Limits are in the units the screen shows";
+    if (unit.length()) { out += " (the saved field: "; out += unit; out += ")"; }
+    out += ".</small>";
+}
+
 // Build an HTML <select> for an N2K field, appending directly to `out`
 // (which should be the PSRAM-backed html buffer).  This avoids allocating
 // a large local String in iRAM — the old return-by-value version peaked at
@@ -574,10 +593,6 @@ const char* PREF_NAMESPACE = "gaugeconfig";
 #include "screen_config_c_api.h"
 
 // Expose runtime settings from other modules
-extern int buzzer_mode;
-extern uint16_t buzzer_cooldown_sec;
-extern bool first_run_buzzer;
-extern unsigned long last_buzzer_time;
 extern uint8_t LCD_Backlight;
 // UI control helpers (implemented in ui.c)
 extern "C" int ui_get_current_screen(void);
@@ -681,8 +696,6 @@ void save_preferences(bool skip_screen_blobs = false) {
         preferences.putString("own_mmsi", saved_own_mmsi);
         preferences.putUShort("signalk_port", saved_signalk_port);
         // Persist device settings
-        preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
-        preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
@@ -764,8 +777,6 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putString("hostname", saved_hostname);
                     preferences.putUShort("wifi_wait", wifi_wait_sec);
                     preferences.putUShort("signalk_port", saved_signalk_port);
-                    preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
-                    preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
@@ -872,18 +883,11 @@ void load_preferences() {
         screen_off_timeout_min = preferences.getUShort("screen_off_tmout", 0);
         display_rotate_180 = preferences.getBool("rotate_180", false);
         // Load device settings
-        buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
-        buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
-        // Arm cooldown timer so the first alarm fires after one cooldown period,
-        // preventing spurious alarm from 0.00 before real SK data arrives.
-        first_run_buzzer = false;
-        last_buzzer_time = millis();
         uint16_t saved_brightness = preferences.getUShort("brightness", (uint16_t)LCD_Backlight);
         LCD_Backlight = (uint8_t)saved_brightness;
         // Apply brightness to hardware
         extern void Set_Backlight(uint8_t Light);
         Set_Backlight(LCD_Backlight);
-            Serial.printf("[DEVICE SAVE] buzzer_mode=%d buzzer_cooldown_sec=%u first_run_buzzer=%d\n", buzzer_mode, buzzer_cooldown_sec, (int)first_run_buzzer);
         for (int i = 0; i < NUM_SCREENS * 2; ++i) {
             String key = String("skpath_") + i;
             signalk_paths[i] = preferences.getString(key.c_str(), "");
@@ -1756,7 +1760,9 @@ void handle_gauges_screen() {
     html += "<div><label>High Alarm &gt; <input name='num_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[0][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='num_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[0][2]) html += " checked";
-    html += "> Enable</label></div></div></div>";
+    html += "> Enable</label></div></div>";
+    alarm_note(html, screen_configs[s].number_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_NUMBER
     flushHtml();
 
@@ -1873,7 +1879,9 @@ void handle_gauges_screen() {
     html += "<label>High &gt; <input name='dual_top_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[0][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='dual_top_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[0][2]) html += " checked";
-    html += "> Enable</label></div></div>";
+    html += "> Enable</label></div>";
+    alarm_note(html, screen_configs[s].dual_top_path);
+    html += "</div>";
     flushHtml();
     // Bottom
     html += "<h5>Bottom Display</h5>";
@@ -1904,7 +1912,9 @@ void handle_gauges_screen() {
     html += "<label>High &gt; <input name='dual_bot_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='dual_bot_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[1][2]) html += " checked";
-    html += "> Enable</label></div></div>";
+    html += "> Enable</label></div>";
+    alarm_note(html, screen_configs[s].dual_bottom_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_DUAL
     flushHtml();
 
@@ -1950,7 +1960,9 @@ void handle_gauges_screen() {
         html += "<label>High &gt; <input name='mv_high_thresh_" + id + "' type='number' step='any' value='" + String(multi_slot_high(mc, k)) + "' style='width:80px'></label> ";
         html += "<label><input type='checkbox' name='mv_high_buz_" + id + "'";
         if (multi_slot_high_buz(mc, k)) html += " checked";
-        html += "> Enable</label></div></div>";
+        html += "> Enable</label></div>";
+        alarm_note(html, multi_slot_path(mc, k));
+        html += "</div>";
     }
     flushHtml();
     } // end Quad / Hex / Octo
@@ -2025,7 +2037,9 @@ void handle_gauges_screen() {
             html += ">" + String(posopts[_po].n) + "</option>";
         }
         html += "</select></label></div></div>"; // close icon-row
-        // Zone controls
+        // Zone controls. Gauge + Value has no bottom gauge, and keeps its
+        // centre value's alarm limits in that one's zones.
+        if (g == 1 && displayType == DISPLAY_TYPE_GAUGE_NUMBER) { html += "</div>"; continue; }
         html += "<div class='zone-row'>";
         for (int i = 1; i <= 4; ++i) {
             float minVal = screen_configs[s].min[g][i];
@@ -2039,11 +2053,23 @@ void handle_gauges_screen() {
             html += "<div class='zone-item small'><label>Transparent <input name='trn" + String(s) + String(g) + String(i) + "' type='checkbox'";
             if (transVal) html += " checked";
             html += "></label></div>";
-            html += "<div class='zone-item small'><label>Buzzer <input name='bzr" + String(s) + String(g) + String(i) + "' type='checkbox'";
+            html += "<div class='zone-item small'><label>Alarm <input name='bzr" + String(s) + String(g) + String(i) + "' type='checkbox'";
             if (bzrVal) html += " checked";
             html += "></label></div>";
         }
-        html += "</div></div>"; // close zone-row + icon-section
+        html += "</div>"; // close zone-row
+        {
+            const String raw = data_field_unit(data_field_id_from_stored(signalk_paths[idx]));
+            static const char* const NAMES[][2] = {{"K", "kelvin (&deg;C + 273.15)"}, {"Pa", "pascals (bar &times; 100000)"},
+                {"Hz", "turns per second (RPM &divide; 60)"}, {"ratio", "0 to 1 (1 = 100%)"}, {"m3", "cubic metres (litres &divide; 1000)"},
+                {"rad", "radians"}, {"s", "seconds"}, {"m/s", "metres per second (knots &times; 0.514)"}, {"m_depth", "metres"}};
+            const char* name = raw.c_str();
+            for (const auto& n : NAMES) if (raw == n[0]) name = n[1];
+            html += "<small style='color:#888'>Alarm: " + String(ALARM_HELP) + " while the value is between that Min and Max.";
+            if (name[0]) html += " Min and Max are like the calibration values above: this field's are in " + String(name) + ".";
+            html += "</small>";
+        }
+        html += "</div>"; // close icon-section
         flushHtml();
     }
     } // end displayType == GAUGE or GAUGE_NUMBER
@@ -2078,7 +2104,9 @@ void handle_gauges_screen() {
     html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_high_buz_" + String(s) + "'";
     if (screen_configs[s].buzzer[1][2]) html += " checked";
-    html += "> Enable</label></div></div></div>";
+    html += "> Enable</label></div></div>";
+    alarm_note(html, screen_configs[s].gauge_num_center_path);
+    html += "</div>";
     } // end displayType == DISPLAY_TYPE_GAUGE_NUMBER
     flushHtml();
 
@@ -2422,12 +2450,11 @@ void handle_gauges_screen() {
         html += "<label>To: <input name='dial_sto_" + id + "' type='number' step='any' value='" + String(b) + "' style='width:80px'></label>";
         html += "<label>Color: <input name='dial_scol_" + id + "' type='color' value='" +
                 String(d.sector[k].color[0] ? d.sector[k].color : "#F5C400") + "'></label>";
-        html += "<label title='sound the buzzer while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
-                "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Buzzer</label></div>";
+        html += "<label title='flash the alarm banner while the value is in this sector'><input type='checkbox' name='dial_sbuz_" + id +
+                "' value='1'" + String((d.sector_buz & (1 << k)) ? " checked" : "") + "> Alarm</label></div>";
     }
     html += "<small style='color:#888'>Drawn on the scale's band, under the tick marks. "
-            "Buzzer: sounds (repeating after the cooldown) while the value is in the sector, "
-            "as set by the Buzzer mode in Device Settings (Off / Global / Per-screen).</small></div>";
+            "Alarm: " + String(ALARM_HELP) + " while the value is in the sector.</small></div>";
     flushHtml();
 
     // Needle and value
@@ -3086,7 +3113,7 @@ void handle_save_gauges() {
                 // saving the (hidden) gauge form fields would overwrite those values.
                 if (config_server.hasArg(firstZoneKey) &&
                     (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE ||
-                     screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER)) {
+                     (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER && g == 0))) {   // g 1: centre alarm limits
                     for (int i = 1; i <= 4; ++i) {
                         String minKey = "mnv" + String(s) + String(g) + String(i);
                         String maxKey = "mxv" + String(s) + String(g) + String(i);
@@ -3894,18 +3921,6 @@ void handle_device_page() {
     html += "<div class='tab-content'>";
     html += "<h2>Device Setup</h2>";
     html += "<form method='POST' action='/save-device'>";
-    // Buzzer mode + cooldown on one row
-    html += "<div class='form-row'><label>Buzzer:</label><select name='buzzer_mode'>";
-    html += "<option value='0'" + String(buzzer_mode==0?" selected":"") + ">Off</option>";
-    html += "<option value='1'" + String(buzzer_mode==1?" selected":"") + ">Global</option>";
-    html += "<option value='2'" + String(buzzer_mode==2?" selected":"") + ">Per-screen</option>";
-    html += "</select><select name='buzzer_cooldown'>";
-    html += "<option value='0'" + String(buzzer_cooldown_sec==0?" selected":"") + ">Constant</option>";
-    html += "<option value='5'" + String(buzzer_cooldown_sec==5?" selected":"") + ">5s pause</option>";
-    html += "<option value='10'" + String(buzzer_cooldown_sec==10?" selected":"") + ">10s pause</option>";
-    html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s pause</option>";
-    html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s pause</option>";
-    html += "</select></div>";
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -4012,18 +4027,7 @@ void handle_device_page() {
 void handle_save_device() {
     if (config_server.method() == HTTP_POST) {
         // Read and apply posted values
-        int bm = config_server.arg("buzzer_mode").toInt();
-        uint16_t bcd = (uint16_t)config_server.arg("buzzer_cooldown").toInt();
         uint16_t asc = (uint16_t)config_server.arg("auto_scroll").toInt();
-
-        buzzer_mode = bm;
-        buzzer_cooldown_sec = bcd;
-        // Arm cooldown so first alarm fires after one cooldown period, not immediately.
-        // Prevents spurious alarm on 0.00 value when mode is first enabled.
-        first_run_buzzer = false;
-        last_buzzer_time = millis();
-        Serial.printf("[DEVICE SAVE_POST] buzzer_mode=%d buzzer_cooldown_sec=%u first_run_buzzer=%d auto_scroll=%u\n",
-                  buzzer_mode, buzzer_cooldown_sec, (int)first_run_buzzer, (unsigned)auto_scroll_sec);
 
         auto_scroll_sec = asc;
         // Apply auto-scroll at runtime

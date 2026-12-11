@@ -27,8 +27,6 @@ extern String saved_ssid, saved_password, saved_signalk_ip, saved_hostname, save
 extern uint16_t saved_signalk_port, wifi_wait_sec;
 extern String signalk_paths[NUM_SCREENS * 2];
 extern String g_custom_labels[NUM_SCREENS * LABEL_SLOTS];
-extern int buzzer_mode;
-extern uint16_t buzzer_cooldown_sec;
 extern uint8_t LCD_Backlight;
 extern const char* PREF_NAMESPACE;          // screen settings in NVS ("gaugeconfig")
 
@@ -54,7 +52,6 @@ static const char* const TYPE_NAMES[DISPLAY_TYPE_COUNT] = {
     "Gauge", "Single Value", "Dual Value", "Quad Value", "Gauge + Value", "Graph",
     "Compass", "Position", "AIS", "Attitude", "Anchor Alarm", "Wind",
     "Hex Value", "Octo Value", "None", "Navigation", "Dial Gauge", "Dual Dial Gauge"};
-static const char* const BUZZER_NAMES[3] = {"off", "global", "per_screen"};
 static const char* const N0183_NAMES[3] = {"off", "rs485", "demo"};
 static const char* const IMU_NAMES[3] = {"none", "icm20948", "demo"};
 static const char* const AXIS_NAMES[6] = {"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
@@ -266,8 +263,6 @@ static void build_export(JsonDocument& doc, bool with_password) {
     doc["firmware"] = FW_VERSION;
 
     JsonObject dev = doc["device"].to<JsonObject>();
-    dev["buzzer_mode"] = BUZZER_NAMES[buzzer_mode >= 0 && buzzer_mode < 3 ? buzzer_mode : 0];
-    dev["buzzer_cooldown_s"] = buzzer_cooldown_sec;
     dev["brightness_percent"] = LCD_Backlight;
     {
         Preferences p;
@@ -368,7 +363,7 @@ struct Staging {
     String gauge_paths[NUM_SCREENS * 2];
     NeedleStyle needles[NUM_SCREENS][2];
     // device
-    int buzzer_mode; uint16_t buzzer_cooldown, auto_scroll, screen_off, data_timeout;
+    uint16_t auto_scroll, screen_off, data_timeout;
     uint8_t brightness, brightness_level, unit_system;
     bool rotate;
     String own_mmsi;
@@ -822,8 +817,6 @@ static void staging_from_current(Staging& st) {
             st.gauge_paths[s * 2 + g] = signalk_paths[s * 2 + g];
         }
     for (int i = 0; i < NUM_SCREENS * LABEL_SLOTS; i++) st.labels[i] = g_custom_labels[i];
-    st.buzzer_mode = buzzer_mode;
-    st.buzzer_cooldown = buzzer_cooldown_sec;
     st.auto_scroll = auto_scroll_sec;
     st.data_timeout = data_timeout_sec;
     st.screen_off = screen_off_timeout_min;
@@ -892,8 +885,6 @@ static bool read_file(JsonDocument& doc, Staging& st, Reader& r, String* why) {
     if (section(r, root, "device", "device", sec)) {
         const String w = "device";
         int i;
-        if (rd_name(r, sec, "buzzer_mode", w, BUZZER_NAMES, 3, i)) st.buzzer_mode = i;
-        RD_I(r, sec, "buzzer_cooldown_s", w, st.buzzer_cooldown, 0, 3600);
         RD_I(r, sec, "brightness_percent", w, st.brightness, 0, 100);
         RD_I(r, sec, "brightness_level", w, st.brightness_level, 0, 3);
         RD_I(r, sec, "auto_scroll_s", w, st.auto_scroll, 0, 3600);
@@ -1076,8 +1067,6 @@ static void save_staging(const Staging& st, std::vector<String>& notes) {
     {
         Preferences p;
         if (p.begin("settings", false)) {
-            p.putUShort("buzzer_mode", (uint16_t)st.buzzer_mode);
-            p.putUShort("buzzer_cooldown", st.buzzer_cooldown);
             p.putUShort("brightness", st.brightness);
             p.putUChar("brightness_lv", st.brightness_level);
             p.putUShort("auto_scroll", st.auto_scroll);

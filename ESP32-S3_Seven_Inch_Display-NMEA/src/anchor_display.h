@@ -22,12 +22,9 @@ void anchor_display_update(int screen_num, float cog_deg, float sog_ms, float de
 void anchor_alarm_begin(void);
 void anchor_alarm_check(int screen_num, float lat, float lon, uint32_t pos_ms);
 
-// True while any armed anchor screen is outside its circle or has no GPS
-bool anchor_alarm_active(void);
-
-// Shows or hides the alarm banner over whichever screen is up (uses LVGL:
-// call from loop())
-void anchor_alarm_banner_update(void);
+// True while any armed anchor screen is outside its circle or has no GPS, with
+// what the alarm banner is to say
+bool anchor_alarm_text(char* buf, size_t n);
 
 // Remove all LVGL objects for this screen.
 void anchor_display_destroy(int screen_num);

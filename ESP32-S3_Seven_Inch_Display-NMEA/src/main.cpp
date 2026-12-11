@@ -47,6 +47,8 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #include "wind_display.h"
 #include "ais_display.h"
 #include "attitude_display.h"
+#include "alarm_banner.h"
+#include "value_alarm.h"
 #include "anchor_display.h"
 #include "unit_convert.h"
 #include "version.h"
@@ -82,15 +84,6 @@ static int16_t current_lower_needle_angle = 0;
 // Global needle angle tracking for all screens (1-based: Screen1..Screen5)
 int16_t last_top_angle[6] = {0, 0, 0, 0, 0, 0};     // [screen] - all start at 0°
 int16_t last_bottom_angle[6] = {0, 180, 180, 180, 180, 180};  // [screen] - all start at 180°
-
-// Buzzer alert function is implemented in `src/ui_Settings.cpp`.
-// The stub was removed to avoid duplicate definitions.
-
-// Buzzer runtime state (moved to file-scope so settings can signal immediate re-eval)
-unsigned long last_buzzer_time = 0;
-bool first_run_buzzer = true;
-static unsigned long last_alarm_log_time = 0;  // rate-limit alarm serial output
-#define ALARM_LOG_INTERVAL_MS 5000
 
 // Animation callback for upper needle
 static void needle_anim_cb(void * var, int32_t v) {
@@ -449,34 +442,6 @@ static void update_number_display_for_screen(int screen_num) {
         last_display_units[screen_idx] = unit_str;
         last_display_descriptions[screen_idx] = description;
     }
-    
-    // Buzzer alarm check for Number display
-    // Low alarm: threshold in min[0][1], enable flag in buzzer[0][1]
-    // High alarm: threshold in max[0][2], enable flag in buzzer[0][2]
-    if (!isnan(display_value) && buzzer_mode != 0) {
-        extern uint16_t buzzer_cooldown_sec;
-        unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
-        unsigned long now_buz = millis();
-        bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        bool low_armed  = (screen_configs[screen_idx].buzzer[0][1] != 0);
-        bool high_armed = (screen_configs[screen_idx].buzzer[0][2] != 0);
-        float low_thresh  = screen_configs[screen_idx].min[0][1];
-        float high_thresh = screen_configs[screen_idx].max[0][2];
-        bool low_fired  = low_armed  && (display_value < low_thresh);
-        bool high_fired = high_armed && (display_value > high_thresh);
-        if ((low_fired || high_fired) && (first_run_buzzer || cooldown_ok)) {
-            if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                Serial.printf("[ALARM] screen=%d number=%.2f low=%s(%.2f) high=%s(%.2f)\n",
-                    screen_idx, display_value,
-                    low_fired  ? "TRIP" : "ok", low_thresh,
-                    high_fired ? "TRIP" : "ok", high_thresh);
-                last_alarm_log_time = now_buz;
-            }
-            trigger_buzzer_alert();
-            last_buzzer_time = now_buz;
-            first_run_buzzer = false;
-        }
-    }
 }
 
 // Update dual number displays for the active screen using live Signal K sensor values
@@ -508,37 +473,6 @@ static void update_dual_number_display_for_screen(int screen_num) {
         else
             dual_number_display_update_bottom(screen_idx, bottom_value, bottom_unit.c_str(), bottom_description.c_str());
     }
-
-    // Buzzer alarm check for Dual display
-    // Top:    min/max/buzzer[0][1] = low,  [0][2] = high
-    // Bottom: min/max/buzzer[1][1] = low,  [1][2] = high
-    if (buzzer_mode != 0) {
-        extern uint16_t buzzer_cooldown_sec;
-        unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
-        unsigned long now_buz = millis();
-        bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        float dual_vals[2] = { top_value, bottom_value };
-        for (int ch = 0; ch < 2; ch++) {
-            if (isnan(dual_vals[ch])) continue;
-            bool la = (screen_configs[screen_idx].buzzer[ch][1] != 0);
-            bool ha = (screen_configs[screen_idx].buzzer[ch][2] != 0);
-            bool lf = la && (dual_vals[ch] < screen_configs[screen_idx].min[ch][1]);
-            bool hf = ha && (dual_vals[ch] > screen_configs[screen_idx].max[ch][2]);
-            if ((lf || hf) && (first_run_buzzer || cooldown_ok)) {
-                if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                    Serial.printf("[ALARM DUAL] screen=%d ch=%d val=%.2f low=%s(%.2f) high=%s(%.2f)\n",
-                        screen_idx, ch, dual_vals[ch],
-                        lf ? "TRIP" : "ok", screen_configs[screen_idx].min[ch][1],
-                        hf ? "TRIP" : "ok", screen_configs[screen_idx].max[ch][2]);
-                    last_alarm_log_time = now_buz;
-                }
-                trigger_buzzer_alert();
-                last_buzzer_time = now_buz;
-                first_run_buzzer = false;
-                break; // one beep per update cycle
-            }
-        }
-    }
 }
 
 // Update a Quad / Hex / Octo value screen (screen_num 1-5) from live values
@@ -548,43 +482,17 @@ static void update_multi_value_display_for_screen(int screen_num) {
     ScreenConfig* cfg = &screen_configs[screen_idx];
     int count = multi_value_count(cfg->display_type);
 
-    float vals[MULTI_MAX_SLOTS];
     for (int k = 0; k < count; k++) {
         String path = String(multi_slot_path(cfg, k));
         String unit, description;
         float value = live_field(screen_idx, k, path, unit, description);
         if (path.length() == 0) unit = "";          // an empty slot is left blank
-        vals[k] = value;
         // Text values (e.g. "motoring", the time) are shown as-is; missing numbers as "--"
         String txt, tdesc;
         if (path_text(screen_idx, k, path, txt, tdesc)) {
             multi_value_display_update_text(screen_idx, k, txt.c_str(), "", tdesc.c_str());
         } else {
             multi_value_display_update(screen_idx, k, value, unit.c_str(), description.c_str());
-        }
-    }
-
-    // Buzzer alarms (thresholds: see multi_slot_low/high in screen_config_c_api.h)
-    if (buzzer_mode != 0) {
-        extern uint16_t buzzer_cooldown_sec;
-        unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
-        unsigned long now_buz = millis();
-        bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        bool fired = false;
-        for (int k = 0; k < count && !fired; k++) {
-            if (isnan(vals[k])) continue;
-            bool lf = multi_slot_low_buz(cfg, k)  && vals[k] < multi_slot_low(cfg, k);
-            bool hf = multi_slot_high_buz(cfg, k) && vals[k] > multi_slot_high(cfg, k);
-            if ((lf || hf) && (first_run_buzzer || cooldown_ok)) fired = true;
-        }
-        if (fired) {
-            if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                Serial.printf("[ALARM VALUES] screen=%d fired\n", screen_idx);
-                last_alarm_log_time = now_buz;
-            }
-            trigger_buzzer_alert();
-            last_buzzer_time = now_buz;
-            first_run_buzzer = false;
         }
     }
 }
@@ -742,31 +650,6 @@ static void update_gauge_number_display_for_screen(int screen_num) {
             gauge_number_display_update_center(screen_idx, center_value, center_unit.c_str(), center_description.c_str());
         }
     }
-
-    // Buzzer alarm check for Gauge+Number center display
-    // min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
-    if (!isnan(center_value) && buzzer_mode != 0) {
-        extern uint16_t buzzer_cooldown_sec;
-        unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
-        unsigned long now_buz = millis();
-        bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        bool la = (screen_configs[screen_idx].buzzer[1][1] != 0);
-        bool ha = (screen_configs[screen_idx].buzzer[1][2] != 0);
-        bool lf = la && (center_value < screen_configs[screen_idx].min[1][1]);
-        bool hf = ha && (center_value > screen_configs[screen_idx].max[1][2]);
-        if ((lf || hf) && (first_run_buzzer || cooldown_ok)) {
-            if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                Serial.printf("[ALARM GNUM] screen=%d center=%.2f low=%s(%.2f) high=%s(%.2f)\n",
-                    screen_idx, center_value,
-                    lf ? "TRIP" : "ok", screen_configs[screen_idx].min[1][1],
-                    hf ? "TRIP" : "ok", screen_configs[screen_idx].max[1][2]);
-                last_alarm_log_time = now_buz;
-            }
-            trigger_buzzer_alert();
-            last_buzzer_time = now_buz;
-            first_run_buzzer = false;
-        }
-    }
 }
 
 static void update_graph_display_for_screen(int screen_num) {
@@ -820,24 +703,6 @@ static void update_dial_display_for_screen(int s) {
     if (path.length() == 0 || path == "0") desc = "";
     const float v = dial_value(s, u);
     dial_display_update(s, u, v, txt, unit.c_str(), desc.c_str());
-
-    // Buzzer while the value is in a sector with its buzzer on (Global mode
-    // also checks the screens not shown, in the loop)
-    const int sec = dial_alarm_sector(dial_cfg(&screen_configs[s], u), v);
-    if (sec >= 0 && buzzer_mode != 0) {
-        extern uint16_t buzzer_cooldown_sec;
-        const unsigned long cooldown_ms = (unsigned long)buzzer_cooldown_sec * 1000UL;
-        const unsigned long now = millis();
-        if (first_run_buzzer || now - last_buzzer_time > cooldown_ms) {
-            if (now - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                Serial.printf("[ALARM] screen=%d dial %d=%.2f in sector %d\n", s, u + 1, v, sec + 1);
-                last_alarm_log_time = now;
-            }
-            trigger_buzzer_alert();
-            last_buzzer_time = now;
-            first_run_buzzer = false;
-        }
-    }
     }
 }
 
@@ -874,14 +739,138 @@ static uint32_t src_pos_ms(int s, int klat, int klon) {
     return (int32_t)(a - o) < 0 ? a : o;
 }
 
-// Anchor alarm: checked for every anchor screen, whichever screen is up and
-// also while the settings page is open (the display pauses then, the alarm
-// doesn't). Turns the backlight on if it has timed out, and keeps it on: the
-// banner is the only warning, as this board has no buzzer.
-static void anchor_alarm_loop() {
+// ── Alarms ──────────────────────────────────────────────────────────────
+// The anchor alarm, and the low / high limits, gauge zones and dial sectors
+// with their alarm ticked. All are checked for every screen, shown or not, and
+// also while the settings page is open (the display pauses then, alarms
+// don't). They show on the banner (alarm_banner.h): this board has no buzzer.
+
+// Alarms of one screen: a low and a high for up to 8 values, then 2 gauges, 2 dials
+enum { VA_GAUGE = 2 * MULTI_MAX_SLOTS, VA_DIAL = VA_GAUGE + 2, VA_COUNT = VA_DIAL + 2 };
+static ValueAlarm g_value_alarms[NUM_SCREENS][VA_COUNT];
+
+// Identifies a field and limit (see ValueAlarm::update); never 0, which is "not used"
+static uint32_t alarm_what(const String& path, float limit, int extra) {
+    uint32_t h = 2166136261u;
+    auto mix = [&h](uint8_t b) { h = (h ^ b) * 16777619u; };
+    for (size_t i = 0; i < path.length(); i++) mix((uint8_t)path[i]);
+    uint8_t b[sizeof(limit)];
+    memcpy(b, &limit, sizeof(limit));
+    for (uint8_t x : b) mix(x);
+    mix((uint8_t)extra);
+    return h ? h : 1;
+}
+
+// Low and high limits of value slot k, in the units the screen shows
+static void check_limits(int s, int k, const char* cpath, bool low_on, float low, bool high_on, float high, bool* used) {
+    if (!cpath[0] || (!low_on && !high_on)) return;
+    const String path = cpath;
+    String unit, desc;
+    const float v = live_field(s, k, path, unit, desc);
+    for (int hi = 0; hi < 2; hi++) {
+        if (!(hi ? high_on : low_on)) continue;
+        const float limit = hi ? high : low;
+        const int a = 2 * k + hi;
+        used[a] = true;
+        const bool past = !isnan(v) && (hi ? v > limit : v < limit);
+        if (!g_value_alarms[s][a].update(millis(), past, alarm_what(path, limit, hi))) continue;
+        char val[32], text[96];
+        const int dp = screen_value_decimals(&screen_configs[s], k);
+        if (angle_value_text(path, field_si_unit(path), v, dp, desc.c_str(), val, sizeof(val))) unit = "";
+        else format_value_text(val, sizeof(val), v, unit.c_str(), desc.c_str(), dp);
+        snprintf(text, sizeof(text), "%s %s: %s %s", desc.c_str(), hi ? "HIGH" : "LOW", val, unit.c_str());
+        alarm_banner_add(text, s * VA_COUNT + a);
+    }
+}
+
+// Gauge g's coloured zones, which like its calibration are in SI units. Where
+// zones overlap the narrowest counts, as for the icon's colour.
+static void check_zones(int s, int g, bool* used) {
+    const ScreenConfig& c = screen_configs[s];
+    if (!c.buzzer[g][1] && !c.buzzer[g][2] && !c.buzzer[g][3] && !c.buzzer[g][4]) return;
+    const String path = get_signalk_path_by_index(s * 2 + g);
+    if (path.length() == 0) return;
+    const float v = get_live_value_by_path(path);
+    int zone = 0;
+    float limits = 0;                               // changes if any of them does
+    for (int z = 1; z <= 4; z++) {
+        limits += c.min[g][z] * z + c.max[g][z] * (z + 4);
+        if (c.min[g][z] == c.max[g][z] || isnan(v) || v < c.min[g][z] || v > c.max[g][z]) continue;
+        if (!zone || c.max[g][z] - c.min[g][z] < c.max[g][zone] - c.min[g][zone]) zone = z;
+    }
+    const int a = VA_GAUGE + g;
+    used[a] = true;
+    if (!g_value_alarms[s][a].update(millis(), zone && c.buzzer[g][zone], alarm_what(path, limits, g))) return;
+    const String desc = get_sensor_description_by_path(path), si = field_si_unit(path);
+    String unit = si;
+    const float shown = isnan(v) ? NAN : level_adjust(path, convert_unit(v, si, path, unit));
+    char val[32], text[96];
+    if (angle_value_text(path, si, shown, -1, desc.c_str(), val, sizeof(val))) unit = "";
+    else format_value_text(val, sizeof(val), shown, unit.c_str(), desc.c_str(), -1);
+    snprintf(text, sizeof(text), "%s: %s %s", desc.c_str(), val, unit.c_str());
+    alarm_banner_add(text, s * VA_COUNT + a);
+}
+
+static void check_dial(int s, int u, bool* used) {
+    const DialConfig* d = dial_cfg(&screen_configs[s], u);
+    const String path = dial_path(&screen_configs[s], u);
+    if (d->magic != DIAL_MAGIC || !(d->sector_on & d->sector_buz) || path.length() == 0 || path == "0") return;
+    const int a = VA_DIAL + u;
+    used[a] = true;
+    const bool past = dial_alarm_sector(d, dial_value(s, u)) >= 0;
+    float limits = 0;
+    for (int k = 0; k < DIAL_SECTORS; k++) limits += d->sector[k].from * (k + 1) + d->sector[k].to * (k + 1.5f);
+    if (!g_value_alarms[s][a].update(millis(), past, alarm_what(path, limits, u))) return;
+    char val[32], text[96];
+    String unit, desc;
+    field_display(s, u, path, NAV_STALE_MS, val, sizeof(val), unit, desc);
+    snprintf(text, sizeof(text), "%s: %s %s", desc.c_str(), val, unit.c_str());
+    alarm_banner_add(text, s * VA_COUNT + a);
+}
+
+static void check_value_alarms(int s) {
+    ScreenConfig& c = screen_configs[s];
+    bool used[VA_COUNT] = {};
+    switch (c.display_type) {
+        case DISPLAY_TYPE_NUMBER:
+            check_limits(s, 0, c.number_path, c.buzzer[0][1], c.min[0][1], c.buzzer[0][2], c.max[0][2], used);
+            break;
+        case DISPLAY_TYPE_DUAL:
+            check_limits(s, 0, c.dual_top_path, c.buzzer[0][1], c.min[0][1], c.buzzer[0][2], c.max[0][2], used);
+            check_limits(s, 1, c.dual_bottom_path, c.buzzer[1][1], c.min[1][1], c.buzzer[1][2], c.max[1][2], used);
+            break;
+        case DISPLAY_TYPE_GAUGE:
+            check_zones(s, 0, used);
+            if (c.show_bottom) check_zones(s, 1, used);
+            break;
+        case DISPLAY_TYPE_GAUGE_NUMBER:
+            // The centre value's limits are kept in the bottom gauge's zones 1
+            // and 2 (this type has no bottom gauge), so only the top has zones
+            check_zones(s, 0, used);
+            check_limits(s, 0, c.gauge_num_center_path, c.buzzer[1][1], c.min[1][1], c.buzzer[1][2], c.max[1][2], used);
+            break;
+        default:
+            for (int k = 0; k < multi_value_count(c.display_type); k++)
+                check_limits(s, k, multi_slot_path(&c, k), multi_slot_low_buz(&c, k), multi_slot_low(&c, k),
+                             multi_slot_high_buz(&c, k), multi_slot_high(&c, k), used);
+            for (int u = 0; u < dial_count(c.display_type); u++) check_dial(s, u, used);
+            break;
+    }
+    for (int a = 0; a < VA_COUNT; a++) if (!used[a]) g_value_alarms[s][a].update(millis(), false, 0);
+}
+
+// Also turns the backlight on if it has timed out, and keeps it on
+static void alarms_loop() {
     static uint32_t last_ms = 0;
     if (millis() - last_ms < 100) return;
     last_ms = millis();
+
+    const int tapped = alarm_banner_tapped();
+    if (tapped >= 0) {
+        Serial.printf("[ALARM] s=%d alarm %d dismissed\n", tapped / VA_COUNT, tapped % VA_COUNT);
+        g_value_alarms[tapped / VA_COUNT][tapped % VA_COUNT].dismiss();
+    }
+
     anchor_alarm_begin();
     for (int s = 0; s < NUM_SCREENS; s++) {
         if (screen_configs[s].display_type != DISPLAY_TYPE_ANCHOR) continue;
@@ -889,13 +878,17 @@ static void anchor_alarm_loop() {
         const uint32_t pos_ms = src_pos_ms(s, OWN_SRC_LAT, OWN_SRC_LON);
         anchor_alarm_check(s, src_lat(s, OWN_SRC_LAT), src_lon(s, OWN_SRC_LON), pos_ms);
     }
-    anchor_alarm_banner_update();
-    if (anchor_alarm_active()) {
+
+    alarm_banner_begin();
+    char text[48];
+    if (anchor_alarm_text(text, sizeof(text))) alarm_banner_add(text, -1);   // first, and not dismissed by a tap
+    for (int s = 0; s < NUM_SCREENS; s++) check_value_alarms(s);
+    if (alarm_banner_show()) {
         g_last_activity_ms = millis();
         if (g_screen_is_off) {
             g_screen_is_off = false;
             Set_Backlight(LCD_Backlight);
-            Serial.println("[SCREEN] Screen on: anchor alarm");
+            Serial.println("[SCREEN] Screen on: alarm");
         }
     }
 }
@@ -1026,7 +1019,7 @@ extern "C" void update_needles_for_screen(int screen_num) {
         attitude_display_update(screen_idx, att_pitch - lvl_p, att_roll - lvl_r, att_rot);   // NAN = no data
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_ANCHOR) {
-        // Anchor screen — COG/SOG (chosen sources); position: anchor_alarm_loop()
+        // Anchor screen — COG/SOG (chosen sources); position: alarms_loop()
         float own_cog_deg = src_value(screen_idx, OWN_SRC_COG, NAV_STALE_MS, true);
         float own_sog_ms  = src_value(screen_idx, OWN_SRC_SOG, NAV_STALE_MS, false);
         // Depth source is stored in number_path as N2K field ID string (empty = none)
@@ -1556,7 +1549,7 @@ void loop() {
     }
 #endif
 
-    anchor_alarm_loop();       // before the screen-off check and the early returns below
+    alarms_loop();             // before the screen-off check and the early returns below
 
     // --- Screen-off timeout ---------------------------------------------------
     // g_last_activity_ms is updated on every touch in Lvgl_Touchpad_Read().
@@ -1569,8 +1562,8 @@ void loop() {
         if (!g_screen_is_off && (now_ms - g_last_activity_ms >= timeout_ms)) {
             g_screen_is_off = true;
             Set_Backlight(0);
-            // WiFi stays awake: the display still needs its data for alarms
-            // and the buzzer, and modem sleep makes pings and the web page
+            // WiFi stays awake: the display still needs its data for alarms,
+            // and modem sleep makes pings and the web page
             // unreliable.
             Serial.println("[SCREEN] Screen off (backlight off)");
         }
@@ -1740,15 +1733,9 @@ void loop() {
             last_needle_update = now;
         }
         
-        // Update icon styles and optionally trigger buzzer alerts per configured zone
+        // Update icon styles per configured zone (their alarms: check_zones)
         {
             static int last_zone_state[2] = {-1, -1}; // last selected zone per gauge (top=0,bottom=1)
-            unsigned long ALERT_COOLDOWN_MS = 60000;
-            // Use user-configured buzzer cooldown (seconds) from settings. 0 => constant (no cooldown)
-            extern uint16_t buzzer_cooldown_sec;
-            if (buzzer_cooldown_sec == 0) ALERT_COOLDOWN_MS = 0;
-            else ALERT_COOLDOWN_MS = (unsigned long)buzzer_cooldown_sec * 1000UL;
-
             int current_screen = ui_get_current_screen();
             int screen_idx = current_screen - 1;
             if (screen_idx < 0) screen_idx = 0;
@@ -1791,7 +1778,7 @@ void loop() {
                     break;
             }
 
-            // For each gauge, choose zone and optionally trigger buzzer if configured
+            // For each gauge, choose zone
             for (int g = 0; g < 2; ++g) {
                 lv_obj_t* icon = icons[g];
                 if (icon == NULL) continue;
@@ -1831,151 +1818,6 @@ void loop() {
                     lv_obj_clear_flag(icon, LV_OBJ_FLAG_HIDDEN);
                     _ui_apply_icon_style(icon, screen_idx, g);
                     last_zone_state[g] = current_state;
-                }
-
-                // Check buzzer for Per-screen mode every cycle (not only on zone-change)
-                bool buz_enabled = (screen_configs[screen_idx].buzzer[g][chosen_zone] != 0);
-                unsigned long now = millis();
-                bool cooldown_expired = (now - last_buzzer_time > ALERT_COOLDOWN_MS);
-                if (buzzer_mode == 2 && buz_enabled && (first_run_buzzer || cooldown_expired)) {
-                    if (now - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                        printf("[ALERT] screen=%d gauge=%d chosen_zone=%d val=%.2f buz_enabled=%d first_run=%d cooldown_expired=%d\n",
-                               screen_idx, g, chosen_zone, val, (int)buz_enabled, (int)first_run_buzzer, (int)cooldown_expired);
-                        last_alarm_log_time = now;
-                    }
-                    trigger_buzzer_alert();
-                    last_buzzer_time = now;
-                    first_run_buzzer = false;
-                }
-            }
-
-            // If Global buzzer mode is enabled, scan all screens for any configured buzzer zones
-            if (buzzer_mode == 1) {
-                unsigned long now = millis();
-                bool cooldown_expired = (now - last_buzzer_time > ALERT_COOLDOWN_MS);
-                if (first_run_buzzer || cooldown_expired) {
-                    bool fired = false;
-                    for (int s = 0; s < NUM_SCREENS && !fired; ++s) {
-                        // For each gauge on screen s
-                        for (int g = 0; g < 2 && !fired; ++g) {
-                            // Only check gauge zones for gauge-type screens
-                            if (screen_configs[s].display_type != DISPLAY_TYPE_GAUGE &&
-                                screen_configs[s].display_type != DISPLAY_TYPE_GAUGE_NUMBER) continue;
-                            // Get runtime value for that screen/gauge
-                            float rval = NAN;
-                            switch (s+1) {
-                                case 1: rval = (g==0) ? get_live_sensor_value(SCREEN1_RPM) : get_live_sensor_value(SCREEN1_COOLANT_TEMP); break;
-                                case 2: rval = (g==0) ? get_live_sensor_value(SCREEN2_RPM) : get_live_sensor_value(SCREEN2_FUEL); break;
-                                case 3: rval = (g==0) ? get_live_sensor_value(SCREEN3_COOLANT_TEMP) : get_live_sensor_value(SCREEN3_EXHAUST_TEMP); break;
-                                case 4: rval = (g==0) ? get_live_sensor_value(SCREEN4_FUEL) : get_live_sensor_value(SCREEN4_COOLANT_TEMP); break;
-                                case 5: rval = (g==0) ? get_live_sensor_value(SCREEN5_OIL_PRESSURE) : get_live_sensor_value(SCREEN5_COOLANT_TEMP); break;
-                                default: rval = NAN; break;
-                            }
-                            int chosen_zone = -1;
-                            float best_range = 1e30f;
-                            for (int z = 1; z <= 4; ++z) {
-                                float mn = screen_configs[s].min[g][z];
-                                float mx = screen_configs[s].max[g][z];
-                                if (mn == mx) continue;
-                                if (!isnan(rval) && rval >= mn && rval <= mx) {
-                                    float range = mx - mn;
-                                    if (range < best_range) { best_range = range; chosen_zone = z; }
-                                }
-                            }
-                            if (chosen_zone == -1 && isnan(rval)) {
-                                for (int z = 1; z <= 4; ++z) {
-                                    float mn = screen_configs[s].min[g][z];
-                                    float mx = screen_configs[s].max[g][z];
-                                    if (mn != mx) { chosen_zone = z; break; }
-                                }
-                            }
-                            if (chosen_zone == -1) chosen_zone = 1;
-                            bool buz_enabled = (screen_configs[s].buzzer[g][chosen_zone] != 0);
-                            if (buz_enabled) {
-                                if (now - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
-                                    printf("[ALERT-GLOBAL] screen=%d gauge=%d chosen_zone=%d val=%.2f buz_enabled=%d\n",
-                                           s, g, chosen_zone, rval, (int)buz_enabled);
-                                    last_alarm_log_time = now;
-                                }
-                                trigger_buzzer_alert();
-                                last_buzzer_time = now;
-                                first_run_buzzer = false;
-                                fired = true;
-                                break;
-                            }
-                        }
-                        // Also check number display alarms for this screen
-                        if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_NUMBER) {
-                            String npath = String(screen_configs[s].number_path);
-                            if (npath.length() > 0) {
-                                float nval = get_live_value_by_path(npath);
-                                if (!isnan(nval)) {
-                                    bool low_trip  = screen_configs[s].buzzer[0][1] && (nval < screen_configs[s].min[0][1]);
-                                    bool high_trip = screen_configs[s].buzzer[0][2] && (nval > screen_configs[s].max[0][2]);
-                                    if (low_trip || high_trip) {
-                                        trigger_buzzer_alert();
-                                        last_buzzer_time = now;
-                                        first_run_buzzer = false;
-                                        fired = true;
-                                    }
-                                }
-                            }
-                        }
-                        // Check dual display alarms: top=g0 z1/2, bottom=g1 z1/2
-                        if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_DUAL) {
-                            float dv[2] = {
-                                get_live_value_by_path(String(screen_configs[s].dual_top_path)),
-                                get_live_value_by_path(String(screen_configs[s].dual_bottom_path))
-                            };
-                            for (int ch = 0; ch < 2 && !fired; ch++) {
-                                if (isnan(dv[ch])) continue;
-                                bool lt = screen_configs[s].buzzer[ch][1] && (dv[ch] < screen_configs[s].min[ch][1]);
-                                bool ht = screen_configs[s].buzzer[ch][2] && (dv[ch] > screen_configs[s].max[ch][2]);
-                                if (lt || ht) {
-                                    trigger_buzzer_alert(); last_buzzer_time = now;
-                                    first_run_buzzer = false; fired = true;
-                                }
-                            }
-                        }
-                        // Check Quad / Hex / Octo alarms (see multi_slot_low/high)
-                        if (!fired && multi_value_count(screen_configs[s].display_type) > 0) {
-                            ScreenConfig* mc = &screen_configs[s];
-                            int mcount = multi_value_count(mc->display_type);
-                            for (int q = 0; q < mcount && !fired; q++) {
-                                const char* qp = multi_slot_path(mc, q);
-                                if (!qp || !qp[0]) continue;
-                                float qv = get_live_value_by_path(String(qp));
-                                if (isnan(qv)) continue;
-                                bool lt = multi_slot_low_buz(mc, q)  && (qv < multi_slot_low(mc, q));
-                                bool ht = multi_slot_high_buz(mc, q) && (qv > multi_slot_high(mc, q));
-                                if (lt || ht) {
-                                    trigger_buzzer_alert(); last_buzzer_time = now;
-                                    first_run_buzzer = false; fired = true;
-                                }
-                            }
-                        }
-                        // Dial: a sector with its buzzer on
-                        for (int du = 0; !fired && du < dial_count(screen_configs[s].display_type); du++) {
-                            if (dial_alarm_sector(dial_cfg(&screen_configs[s], du), dial_value(s, du)) < 0) continue;
-                            trigger_buzzer_alert(); last_buzzer_time = now;
-                            first_run_buzzer = false; fired = true;
-                        }
-                        // Check gauge+number center alarm: min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
-                        if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
-                            String cpath = String(screen_configs[s].gauge_num_center_path);
-                            if (cpath.length() > 0) {
-                                float cv = get_live_value_by_path(cpath);
-                                if (!isnan(cv)) {
-                                    bool lt = screen_configs[s].buzzer[1][1] && (cv < screen_configs[s].min[1][1]);
-                                    bool ht = screen_configs[s].buzzer[1][2] && (cv > screen_configs[s].max[1][2]);
-                                    if (lt || ht) {
-                                        trigger_buzzer_alert(); last_buzzer_time = now;
-                                        first_run_buzzer = false; fired = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
