@@ -107,6 +107,35 @@ uint32_t get_sensor_rx_ms_by_path(const String& path) {
     return rx;
 }
 
+void mark_sensor_arrived(const String& path) {
+    if (path.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        sensor_rx_times[path] = millis();
+        xSemaphoreGive(sensor_mutex);
+    }
+}
+
+String field_ages_json() {
+    // Copied out first, so the receive tasks aren't kept waiting for the text
+    std::vector<std::pair<int, uint32_t>> ages;
+    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        const uint32_t now = millis();
+        ages.reserve(sensor_rx_times.size());
+        for (const auto& kv : sensor_rx_times) {
+            const int id = kv.first.toInt();               // 0 for a custom path
+            if (id > 0) ages.push_back({id, (now - kv.second) / 1000});
+        }
+        xSemaphoreGive(sensor_mutex);
+    }
+    String j;
+    j.reserve(ages.size() * 12 + 8);
+    j = "{";
+    for (const auto& a : ages) {
+        if (j.length() > 1) j += ",";
+        j += "\""; j += a.first; j += "\":"; j += a.second;
+    }
+    return j + "}";
+}
+
 // Value if it arrived within max_age_ms, else NAN.
 float get_fresh_value_by_path(const String& path, uint32_t max_age_ms) {
     if (get_sensor_age_ms_by_path(path) > max_age_ms) return NAN;

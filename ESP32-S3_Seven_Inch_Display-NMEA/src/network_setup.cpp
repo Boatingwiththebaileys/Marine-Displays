@@ -1275,7 +1275,9 @@ void handle_gauges_page() {
     // eliminating 3-12 KB of repeated <option> markup from every fragment response.
     // NMEA 2000 fields by PGN number (the first in the label's "[...]"), then
     // NMEA 0183 fields by sentence, e.g. "Speed Over Ground (RMC)".
-    html += "var N2K_OPTS_HTML='<option value=\"0\">-- None --</option>";
+    // Sent as [group, source, [[id, label], ...]] and built into options by
+    // fieldOpts(), which puts the fields that have arrived first in each group.
+    html += "var FIELD_GROUPS=[";
     {
         auto pgn_of = [](N2kField f) -> long {
             const char* l = n2k_field_label(f);
@@ -1285,26 +1287,85 @@ void handle_gauges_page() {
         std::vector<N2kField> order(n2k_all_fields, n2k_all_fields + n2k_all_fields_count);
         std::stable_sort(order.begin(), order.end(),
                          [&](N2kField a, N2kField b) { return pgn_of(a) < pgn_of(b); });
-        html += "<optgroup label=\"NMEA 2000\">";
+        html += "['NMEA 2000','n2k',[";
         for (N2kField f : order) {
-            html += "<option value=\""; html += (int)f; html += "\">";
-            html += n2k_field_label(f); html += "</option>";
+            html += "["; html += (int)f; html += ",\"";
+            html += n2k_field_label(f); html += "\"],";
         }
-        html += "</optgroup><optgroup label=\"NMEA 0183\">";
+        html += "]],['NMEA 0183','n0183',[";
         for (int i = 0; i < n0183_field_count(); ++i) {
             const N0183FieldInfo* fi = n0183_field_at(i);
-            html += "<option value=\""; html += (int)fi->id; html += "\">";
-            html += fi->label; html += " ("; html += fi->sentence; html += ")</option>";
+            html += "["; html += (int)fi->id; html += ",\"";
+            html += fi->label; html += " ("; html += fi->sentence; html += ")\"],";
         }
-        html += "</optgroup><optgroup label=\"I2C\">";
+        html += "]],['I2C','i2c',[";
         for (int i = 0; i < imu_field_count(); ++i) {
             const ImuFieldInfo* fi = imu_field_at(i);
-            html += "<option value=\""; html += (int)fi->id; html += "\">";
-            html += fi->label; html += " ("; html += imu_sensor_name(); html += ")</option>";
+            html += "["; html += (int)fi->id; html += ",\"";
+            html += fi->label; html += " ("; html += imu_sensor_name(); html += ")\"],";
         }
-        html += "</optgroup>";
+        html += "]]];\n";
     }
-    html += "<option value=\"__custom__\">Custom path...</option>';\n";
+    // HEARD: {demo: [sources showing demonstration data], f: {id: seconds since
+    // it arrived}} from /field-ages; null until that has loaded. A field not
+    // heard for FRESH seconds is shown as amber with its age, not as green.
+    html += "var HEARD=null,HEARD_KEYS='',FRESH=60;\n"
+            "function fieldOpts(){\n"
+            "  var h='<option value=\"0\">-- None --</option>',ages=HEARD?HEARD.f:{};\n"
+            "  FIELD_GROUPS.forEach(function(g){\n"
+            "    var on='',off='';\n"
+            "    g[2].forEach(function(f){\n"
+            "      if(ages[f[0]]!==undefined)on+='<option value=\"'+f[0]+'\">&#10003; '+f[1]+'</option>';\n"
+            "      else off+='<option value=\"'+f[0]+'\">'+f[1]+'</option>';\n"
+            "    });\n"
+            "    h+='<optgroup label=\"'+g[0]+'\">'+on+off+'</optgroup>';\n"
+            "  });\n"
+            "  return h+'<option value=\"__custom__\">Custom path...</option>';\n"
+            "}\n"
+            "var N2K_OPTS_HTML=fieldOpts();\n"
+            "function agoText(s){return s<120?s+' s':s<7200?Math.round(s/60)+' min':Math.round(s/3600)+' hours';}\n"
+    // The line under a field dropdown (after its custom path box)
+            "function fieldHint(sel){\n"
+            "  var t=sel.nextElementSibling||sel,h=t.nextElementSibling;\n"
+            "  if(!h||h.className!=='field-hint'){h=document.createElement('div');h.className='field-hint';\n"
+            "    h.style.cssText='font-size:0.85em;font-weight:600;margin:3px 0 6px';t.parentNode.insertBefore(h,t.nextSibling);}\n"
+            "  var v=sel.value;\n"
+            "  if(!HEARD||!v||v==='0'||v==='__custom__'){h.style.display='none';return;}\n"
+            "  h.style.display='block';\n"
+            "  var age=HEARD.f[v],src='n2k';\n"
+            "  FIELD_GROUPS.forEach(function(g){g[2].forEach(function(f){if(String(f[0])===v)src=g[1];});});\n"
+            "  if(age!==undefined&&age<=FRESH){\n"
+            "    h.innerHTML='&#10003; '+(HEARD.demo.indexOf(src)>=0?'In the demonstration data':src==='i2c'?'Coming from the motion sensor':'On your network');\n"
+            "    h.style.color='#1a7f37';\n"
+            "  }else{\n"
+            "    h.innerHTML='&#9888; '+(age===undefined?'Not heard yet':'Last heard '+agoText(age)+' ago');\n"
+            "    h.style.color='#b26a00';\n"
+            "  }\n"
+            "}\n"
+            "document.addEventListener('change',function(e){if(e.target.classList&&e.target.classList.contains('n2k-sel'))fieldHint(e.target);});\n"
+    // Dropdowns already on the page, including the tabs not shown. The lists
+    // are only rebuilt if a new field has been heard, and never the one in use.
+            "function refreshFields(root,rebuild){\n"
+            "  var sels=root.querySelectorAll('.n2k-sel');\n"
+            "  for(var i=0;i<sels.length;i++){\n"
+            "    var s=sels[i];if(!s.options.length)continue;\n"
+            "    if(rebuild&&s!==document.activeElement){var v=s.value;s.innerHTML=N2K_OPTS_HTML;s.value=v;}\n"
+            "    fieldHint(s);\n"
+            "  }\n"
+            "}\n"
+    // First asked for once the page has settled (the display handles one
+    // request at a time), then every 10 s so the lines stay true
+            "function loadHeard(){\n"
+            "  fetch('/field-ages').then(function(r){return r.json();}).then(function(d){\n"
+            "    HEARD=d;\n"
+            "    var keys=Object.keys(d.f).join(),rebuild=keys!==HEARD_KEYS;\n"
+            "    if(rebuild){HEARD_KEYS=keys;N2K_OPTS_HTML=fieldOpts();}\n"
+            "    refreshFields(document,rebuild);\n"
+            "    for(var k in tabNodes)refreshFields(tabNodes[k],rebuild);\n"
+            "    setTimeout(loadHeard,10000);\n"
+            "  }).catch(function(){setTimeout(loadHeard,3000);});\n"
+            "}\n"
+            "setTimeout(loadHeard,1500);\n";
 
     // Populate all .n2k-sel selects within a given DOM root element.
     // Reads the data-val attribute to set the correct initial selection,
@@ -1324,6 +1385,7 @@ void handle_gauges_page() {
     html += "      if(txt){txt.style.display='inline-block';txt.value=val;}\n";
     html += "      if(hid)hid.value=val;\n";
     html += "    }\n";
+    html += "    fieldHint(sel);\n";
     html += "  }\n";
     html += "}\n";
 
@@ -4146,6 +4208,17 @@ void setup_network() {
         uint32_t since = config_server.hasArg("since") ? (uint32_t)strtoul(config_server.arg("since").c_str(), nullptr, 10) : 0;
         config_server.sendHeader("Cache-Control", "no-store");
         config_server.send(200, "application/json", nmea0183_log_json(since));
+    });
+    // When each data field last arrived, for the line under the field dropdowns
+    config_server.on("/field-ages", HTTP_GET, []() {
+        String j = "{\"demo\":[";
+        if (n2k_demo_selected()) j += "\"n2k\",";
+        if (nmea0183_settings().port == NMEA0183_PORT_DEMO) j += "\"n0183\",";
+        if (imu_source() == IMU_SRC_DEMO) j += "\"i2c\",";
+        if (j.endsWith(",")) j.remove(j.length() - 1);
+        j += "],\"f\":" + field_ages_json() + "}";
+        config_server.sendHeader("Cache-Control", "no-store");
+        config_server.send(200, "application/json", j);
     });
     config_server.on("/n2k-stats", HTTP_GET, []() {
         String json = "{\"pgns\":" + String(get_n2k_msg_count());

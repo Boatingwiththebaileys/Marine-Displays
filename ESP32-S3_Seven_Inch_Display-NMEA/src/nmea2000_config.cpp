@@ -598,6 +598,13 @@ static void handle_fluid_level(const tN2kMsg& msg) {           // PGN 127505
     }
 }
 
+// The Time and Date fields: their text comes from the display's clock, so this
+// only notes when the network last sent the time
+static void clock_arrived() {
+    mark_sensor_arrived(String((int)N2K_GNSS_DATETIME));
+    mark_sensor_arrived(String((int)N2K_SYSTEM_TIME));
+}
+
 static void handle_rudder(const tN2kMsg& msg) {                // PGN 127245
     double pos;
     if (ParseN2kRudder(msg, pos)) {
@@ -775,6 +782,7 @@ static void handle_gnss(const tN2kMsg& msg) {                  // PGN 129029
                      "%04d-%02d-%02dT%02d:%02d:%02d",
                      t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                      t.tm_hour, t.tm_min, t.tm_sec);
+            clock_arrived();
         }
         if (!N2kIsNA(lat)) g_nav_latitude  = (float)lat;
         if (!N2kIsNA(lon)) g_nav_longitude = (float)lon;
@@ -945,6 +953,7 @@ static void handle_system_time(const tN2kMsg& msg) {           // PGN 126992
                      "%04d-%02d-%02dT%02d:%02d:%02d",
                      t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                      t.tm_hour, t.tm_min, t.tm_sec);
+            clock_arrived();
         }
     }
 }

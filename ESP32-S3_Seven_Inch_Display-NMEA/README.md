@@ -44,6 +44,7 @@ Differences from the 4 inch board:
 ### Settings and configuration
 
 - **Backup page** (`/backup`) a new web page is added to save settings to/from a JSON file
+- **Field choices show what's arriving** — fields the display has received are listed first with a ✓, and a line under each choice says whether it's arriving now (green), or not heard yet or stopped (amber).
 - **Field display** — every field now has user-settings for the display label, and decimal places
 - **Rotate 180°** — added to the Device Settings page for upside-down mounting
 - **Settings are harmonized** — Screen settings saved to the SD card are copied to NVS once the settings page closes, so the display boots with the right settings even without the card.

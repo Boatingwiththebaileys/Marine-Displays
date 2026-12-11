@@ -75,6 +75,10 @@ float get_fresh_value_by_path(const String& path, uint32_t max_age_ms);
 // millis() when the path last arrived; 0 if it never has. A screen can skip
 // re-reading a value that hasn't arrived again since it last looked.
 uint32_t get_sensor_rx_ms_by_path(const String& path);
+// Note that a field with no number of its own (the Time and Date fields) arrived
+void mark_sensor_arrived(const String& path);
+// {"30":0,"43":12}: seconds since each data field heard so far last arrived
+String field_ages_json();
 void  set_sensor_unit_by_path(const String& path, const String& unit);
 void  set_sensor_description_by_path(const String& path, const String& desc);
 String get_sensor_unit_by_path(const String& path);
