@@ -58,46 +58,10 @@ static lv_obj_t *ui_BrightnessSliderWidget = NULL;  // brightness slider (both V
 static lv_obj_t *ui_BrightnessPctLabel = NULL;       // value label (V4: %, V3: mode name)
 
 
-// Buzzer alert function.
-// Circuit: PIN6 LOW -> Q1 off -> Q7 on -> buzzer ON  (active-LOW via NPN pair)
-//          PIN6 HIGH -> Q1 on -> Q7 off -> buzzer OFF
-// When TCA9554 CONFIG register resets to 0xFF (all inputs), PIN6 becomes high-Z.
-// R18 (4.7k) then pulls Q1 base LOW -> Q7 stays ON -> buzzer sounds continuously.
-// Fix: always force CONFIG=0x00 (all outputs) before AND after every beep.
-extern "C" void trigger_buzzer_alert() {
-    if (buzzer_mode == 0) return;
-    printf("trigger_buzzer_alert() called, buzzer_mode=%d\n", buzzer_mode);
-
-    if (is_board_v4()) {
-      // V4 (CH32V003): BEE_EN = EXIO6/bit6 = PIN_BEE_EN (pin 7).
-      // Direction is 0xFF (all outputs). Write full register values directly
-      // (not shadow-based read-modify-write) so shadow desync can't silence us.
-      // Re-assert DIR=0xFF first in case it was corrupted by io_expander library.
-      printf("[BUZ] v4 beep: dir_shadow=0x%02x out_shadow=0x%02x\n",
-             ch32v003_get_dir_shadow(), ch32v003_get_out_shadow());
-      I2C_Write_EXIO(CH32V003_DIR_REG, CH32V003_DIR_ALL_OUT);    // ensure DIR=0xFF
-      I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_BUZZER);  // 0x7A: BEE_EN HIGH
-      ets_delay_us(200000);
-      I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_NORMAL);  // 0x3A: BEE_EN LOW
-      ets_delay_us(100000);
-      I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_BUZZER);  // 0x7A: BEE_EN HIGH
-      ets_delay_us(200000);
-      I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_NORMAL);  // 0x3A: BEE_EN LOW
-      printf("[BUZ] v4 beep done\n");
-    } else {
-      // V3: buzzer on EXIO_PIN6 (bit5)
-      Set_EXIOS(Read_EXIOS(exio_output_reg()) & (uint8_t)~(1 << (EXIO_PIN6 - 1)));
-      Mode_EXIOS(0x00);
-      Set_EXIO(EXIO_PIN6, High);
-      ets_delay_us(200000);
-      Set_EXIO(EXIO_PIN6, Low);
-      ets_delay_us(100000);
-      Set_EXIO(EXIO_PIN6, High);
-      ets_delay_us(200000);
-      Set_EXIO(EXIO_PIN6, Low);
-      Mode_EXIOS(0x00);
-    }
-}
+// The 7" board has no buzzer, so there is nothing to sound. The 4" board's beep
+// held up the main loop for half a second; here that only froze the display
+// each time an alert fired.
+extern "C" void trigger_buzzer_alert() {}
 
 // Event handler for buzzer dropdown
 static void buzzer_switch_event_cb(lv_event_t *e)
