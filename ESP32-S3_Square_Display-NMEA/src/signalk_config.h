@@ -17,6 +17,7 @@ extern float g_sensor_values[TOTAL_PARAMS];
 
 // Navigation globals (for COMPASS / POSITION display types)
 extern volatile float g_nav_latitude;
+extern volatile uint32_t g_nav_pos_ms;   // millis() when the position last arrived (0 = never)
 extern volatile float g_nav_longitude;
 extern char g_nav_datetime[32];
 extern char g_sk_datetime[32];

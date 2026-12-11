@@ -80,7 +80,7 @@ static void buzzer_beep_pattern() {
       // Direction is 0xFF (all outputs). Write full register values directly
       // (not shadow-based read-modify-write) so shadow desync can't silence us.
       // Re-assert DIR=0xFF first in case it was corrupted by io_expander library.
-      printf("[BUZ] v4 beep: dir_shadow=0x%02x out_shadow=0x%02x\n",
+      printf("[BUZ] t=%lu v4 beep: dir_shadow=0x%02x out_shadow=0x%02x\n", (unsigned long)millis(),
              ch32v003_get_dir_shadow(), ch32v003_get_out_shadow());
       I2C_Write_EXIO(CH32V003_DIR_REG, CH32V003_DIR_ALL_OUT);    // ensure DIR=0xFF
       I2C_Write_EXIO(CH32V003_OUTPUT_REG, CH32V003_OUT_BUZZER);  // 0x7A: BEE_EN HIGH
@@ -114,10 +114,23 @@ static void buzzer_task(void *) {
     }
 }
 
+static void buzzer_beep_now();
+
 extern "C" void trigger_buzzer_alert() {
     if (buzzer_mode == 0) return;
     if (s_beeping) return;   // already beeping: let it finish
     printf("trigger_buzzer_alert() called, buzzer_mode=%d\n", buzzer_mode);
+    buzzer_beep_now();
+}
+
+// Beep whatever the Buzzer setting is: for alarms the user has switched on
+// themselves, such as the anchor alarm.
+extern "C" void trigger_buzzer_alarm() {
+    if (s_beeping) return;
+    buzzer_beep_now();
+}
+
+static void buzzer_beep_now() {
     if (s_beep_task == NULL) {
         // Same core as the main loop and one priority above it, so the beep
         // edges land on time even while the loop is busy. (The I2C library

@@ -730,7 +730,7 @@ static void handle_position_rapid(const tN2kMsg& msg) {        // PGN 129025
     double lat, lon;
     if (ParseN2kPositionRapid(msg, lat, lon)) {
         // Own position (AIS, Anchor) follows the same GPS as the Latitude field
-        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  g_nav_latitude  = (float)lat;
+        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  { g_nav_latitude = (float)lat; g_nav_pos_ms = millis(); }
         if (!N2kIsNA(lon) && route_value(N2K_LONGITUDE, (float)lon)) g_nav_longitude = (float)lon;
     }
 }
@@ -773,7 +773,7 @@ static void handle_gnss(const tN2kMsg& msg) {                  // PGN 129029
                      t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                      t.tm_hour, t.tm_min, t.tm_sec);
         }
-        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  g_nav_latitude  = (float)lat;
+        if (!N2kIsNA(lat) && route_value(N2K_LATITUDE, (float)lat))  { g_nav_latitude = (float)lat; g_nav_pos_ms = millis(); }
         if (!N2kIsNA(lon) && route_value(N2K_LONGITUDE, (float)lon)) g_nav_longitude = (float)lon;
         if (!N2kIsNA(alt)) route_value(N2K_GNSS_ALTITUDE, (float)alt);
         route_value(N2K_GNSS_SATELLITES, (float)nSatellites);

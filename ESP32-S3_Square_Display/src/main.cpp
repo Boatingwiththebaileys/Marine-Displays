@@ -1443,6 +1443,23 @@ void loop() {
         return;
     }
 
+    // Anchor alarm: checked every 100 ms on every anchor screen, whichever
+    // screen is showing (it draws nothing, so it runs while the config page
+    // is open too)
+    {
+        static unsigned long last_anchor_check = 0;
+        unsigned long now_a = millis();
+        if (now_a - last_anchor_check >= 100) {
+            last_anchor_check = now_a;
+            anchor_gps_update((float)g_nav_latitude, (float)g_nav_longitude, g_nav_pos_ms);
+            anchor_alarm_begin();
+            for (int s = 0; s < NUM_SCREENS; s++) {
+                if (screen_configs[s].display_type == DISPLAY_TYPE_ANCHOR)
+                    anchor_alarm_check(s);
+            }
+        }
+    }
+
     // Check if in setup mode - use preview angles instead of Signal K data
     if (gauge_is_setup_mode()) {
         int16_t top_angle = gauge_get_preview_top_angle();
@@ -1500,6 +1517,7 @@ void loop() {
             }
 
             update_needles_for_screen(current_screen);
+            anchor_alarm_banner_update();
             
             // Background graph data collection for non-visible graph screens
             // This ensures PSRAM buffers keep accumulating data even when swiped away

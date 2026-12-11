@@ -75,6 +75,7 @@ String g_sensor_descriptions[TOTAL_PARAMS];
 
 // Navigation globals for POSITION/COMPASS display types
 volatile float g_nav_latitude  = NAN;
+volatile uint32_t g_nav_pos_ms = 0;   // millis() when the position last arrived
 volatile float g_nav_longitude = NAN;
 char g_nav_datetime[32]        = {0};
 char g_sk_datetime[32]         = {0};  // SK writes here; RTC sync reads it
@@ -620,7 +621,7 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
                     if (strcmp(path, "navigation.position") == 0) {
                         if (val["value"].is<JsonObject>()) {
                             JsonObject pos = val["value"].as<JsonObject>();
-                            if (pos.containsKey("latitude"))  g_nav_latitude  = pos["latitude"].as<float>();
+                            if (pos.containsKey("latitude"))  { g_nav_latitude = pos["latitude"].as<float>(); g_nav_pos_ms = millis(); }
                             if (pos.containsKey("longitude")) g_nav_longitude = pos["longitude"].as<float>();
                         }
                         continue;
@@ -911,11 +912,15 @@ static std::vector<String> get_active_screen_paths(int screen_1based) {
     // Active screen paths
     merge(get_signalk_paths_for_screen(active_idx));
 
-    // Background graph screens still need data collection
+    // Background graph screens still need data collection, and the anchor
+    // alarm works from any screen, so it always needs the position
     for (int s = 0; s < NUM_SCREENS; s++) {
         if (s == active_idx) continue;
         if (screen_configs[s].display_type == DISPLAY_TYPE_GRAPH) {
             merge(get_signalk_paths_for_screen(s));
+        }
+        if (screen_configs[s].display_type == DISPLAY_TYPE_ANCHOR) {
+            merge(std::vector<String>{ String("navigation.position") });
         }
     }
     return result;

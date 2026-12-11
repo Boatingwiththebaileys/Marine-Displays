@@ -72,6 +72,7 @@ String g_sensor_descriptions[TOTAL_PARAMS];
 
 // Navigation globals for POSITION/COMPASS display types
 volatile float g_nav_latitude  = NAN;
+volatile uint32_t g_nav_pos_ms = 0;   // millis() when the position last arrived
 volatile float g_nav_longitude = NAN;
 char g_nav_datetime[32]        = {0};
 char g_sk_datetime[32]         = {0};  // SK writes here; RTC sync reads it

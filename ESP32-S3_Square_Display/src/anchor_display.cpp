@@ -67,6 +67,31 @@
 
 // Anchor dot colour
 #define ANCHOR_COL      lv_color_make(255, 200,  50)        // amber
+#define ANCHOR_COL_OLD  lv_color_make(120,  95,  30)        // dim amber (while moving)
+
+// Moving the anchor with the arrows: the new spot flashes until it is placed
+// with the tick button. With no press for this long the move is cancelled
+// and the anchor stays where it was.
+#define ANCHOR_MOVE_CANCEL_MS 10000UL
+#define ANCHOR_FLASH_MS       350UL
+
+// Anchor alarm beeps this often while the boat is outside the circle
+#define ANCHOR_ALARM_REPEAT_MS 5000UL
+
+// No position for this long = GPS lost (alarm, and the message pops up)
+#define ANCHOR_GPS_LOST_MS     10000UL
+
+// Bad fixes: a new position further from the last good one than the boat
+// could have moved (BAD_FIX_BASE_M + BAD_FIX_SPEED_MS x seconds since) is
+// ignored, unless the fixes keep agreeing on the new place for BAD_FIX_ACCEPT_MS
+// (GPSs send several fixes a second, so this is a time, not a count)
+#define BAD_FIX_BASE_M         10.0f
+#define BAD_FIX_SPEED_MS       5.0f      // about 10 kn
+#define BAD_FIX_ACCEPT_MS      5000UL
+
+// D-pad (bottom-right of the map)
+#define DPAD_BTN        52
+#define DPAD_GAP        4
 
 // ── Per-screen LVGL objects ───────────────────────────────────────────────────
 static lv_obj_t* a_bg[NUM_SCREENS];        // full-screen bg
@@ -84,6 +109,15 @@ static lv_obj_t* a_alarm_lbl[NUM_SCREENS];
 
 // Radius label
 static lv_obj_t* a_radius_lbl[NUM_SCREENS];
+
+// Drop Here button and label (briefly green "Anchor set" after a press)
+static lv_obj_t* a_drop_btn[NUM_SCREENS];
+static lv_obj_t* a_drop_lbl[NUM_SCREENS];
+static lv_timer_t* a_drop_timer[NUM_SCREENS];
+
+// D-pad centre button: home when idle, tick while the anchor is being moved
+static lv_obj_t* a_home_btn[NUM_SCREENS];
+static lv_obj_t* a_home_lbl[NUM_SCREENS];
 
 static bool a_created[NUM_SCREENS] = {};
 static bool a_depth_lbl_used[NUM_SCREENS] = {};
@@ -105,9 +139,73 @@ struct AnchorState {
     // Last own-boat position (for tap-to-anchor coordinate conversion)
     float   last_own_lat;
     float   last_own_lon;
+    // New anchor spot while moving it with the arrows (NAN = not moving)
+    float   move_lat;
+    float   move_lon;
+    uint32_t move_ms;            // time of the last arrow press
 };
 
 static AnchorState g_state[NUM_SCREENS];
+static bool g_state_loaded[NUM_SCREENS] = {};   // anchor/radius/alarm read from NVS
+
+// ── Own position, with bad fixes left out (shared by every anchor screen) ───
+static float    g_pos_lat = NAN, g_pos_lon = NAN;   // last good position
+static uint32_t g_pos_good_ms = 0;                  // when it was accepted
+static uint32_t g_pos_seen_ms = 0;                  // last fix handled (its time stamp)
+static bool     g_gps_ok = false;                   // a fix within ANCHOR_GPS_LOST_MS
+static float    g_cand_lat = NAN, g_cand_lon = NAN; // a jump that might be real
+static uint32_t g_cand_ms = 0;                     // last fix agreeing with it
+static uint32_t g_cand_first_ms = 0;               // when it was first seen
+static int      g_cand_count = 0;                  // 0 = no jump being watched
+static uint32_t g_bad_fixes = 0;                    // ignored since start-up (for the log)
+
+// What the alarm is doing, for the message that pops up on every screen
+enum AnchorAlarmKind { AA_NONE = 0, AA_OUTSIDE, AA_NO_GPS };
+static int   g_alarm_kind = AA_NONE;
+static float g_alarm_dist = NAN;
+static lv_obj_t* g_alarm_banner = NULL;
+static lv_obj_t* g_alarm_banner_lbl = NULL;
+static bool g_alarm_banner_logged = false;
+
+// The same anchor as on the map, made of LVGL parts (for the alarm banner)
+static lv_point_t g_bn_stock[2], g_bn_shank[2];
+static void make_anchor_icon(lv_obj_t* parent, int x, int y, int S, lv_color_t c) {
+    // Ring
+    lv_obj_t* ring = lv_obj_create(parent);
+    lv_obj_remove_style_all(ring);
+    lv_obj_set_size(ring, 10, 10);
+    lv_obj_set_pos(ring, x - 5, y - S - 1);
+    lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_color(ring, c, 0);
+    lv_obj_set_style_border_width(ring, 2, 0);
+    lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
+    // Stock and shank
+    g_bn_stock[0] = { (lv_coord_t)(x - S * 55 / 100), (lv_coord_t)(y - S + 13) };
+    g_bn_stock[1] = { (lv_coord_t)(x + S * 55 / 100), (lv_coord_t)(y - S + 13) };
+    g_bn_shank[0] = { (lv_coord_t)x, (lv_coord_t)(y - S + 9) };
+    g_bn_shank[1] = { (lv_coord_t)x, (lv_coord_t)(y + S - 1) };
+    lv_point_t* pts[2] = { g_bn_stock, g_bn_shank };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t* ln = lv_line_create(parent);
+        lv_line_set_points(ln, pts[i], 2);
+        lv_obj_set_style_line_color(ln, c, 0);
+        lv_obj_set_style_line_width(ln, 3, 0);
+        lv_obj_set_style_line_rounded(ln, true, 0);
+        lv_obj_set_pos(ln, 0, 0);
+    }
+    // Arms
+    int R = S * 8 / 10;
+    lv_obj_t* arc = lv_arc_create(parent);
+    lv_obj_remove_style_all(arc);
+    lv_obj_set_size(arc, 2 * R + 3, 2 * R + 3);
+    lv_obj_set_pos(arc, x - R - 1, y + S - 1 - 2 * R - 1);
+    lv_arc_set_bg_angles(arc, 20, 160);
+    lv_obj_set_style_arc_color(arc, c, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(arc, 3, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+}
 
 // ── Haversine distance (metres) ──────────────────────────────────────────────
 static float haversine_m(float lat1, float lon1, float lat2, float lon2) {
@@ -211,19 +309,48 @@ static void canvas_arrow(lv_obj_t* cv, int cx, int cy, float cog_deg, lv_color_t
     canvas_triangle(cv, tx, ty, lx, ly, rx, ry, c);
 }
 
-// Draw anchor icon (small cross + ring) at pixel position
+// Filled disc
+static void canvas_disc(lv_obj_t* cv, int cx, int cy, int r, lv_color_t c) {
+    for (int dy = -r; dy <= r; dy++)
+        for (int dx = -r; dx <= r; dx++)
+            if (dx * dx + dy * dy <= r * r + r) canvas_px(cv, cx + dx, cy + dy, c);
+}
+
+// Line drawn with a round pen of radius r (r=1 gives a 3 px line)
+static void canvas_thick_line(lv_obj_t* cv, float x0, float y0, float x1, float y1, int r, lv_color_t c) {
+    float dx = x1 - x0, dy = y1 - y0;
+    int steps = (int)(fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy));
+    if (steps < 1) steps = 1;
+    for (int i = 0; i <= steps; i++)
+        canvas_disc(cv, (int)lroundf(x0 + dx * i / steps), (int)lroundf(y0 + dy * i / steps), r, c);
+}
+
+// Anchor icon centred on (cx, cy), about 2*ANCHOR_ICON_S tall: ring, stock
+// (crossbar), shank, curved arms and fluke tips
+#define ANCHOR_ICON_S 18
 static void canvas_anchor(lv_obj_t* cv, int cx, int cy, lv_color_t c) {
-    // Vertical bar
-    for (int i = -12; i <= 12; i++) canvas_px(cv, cx, cy + i, c);
-    // Horizontal bar (top)
-    for (int i = -7; i <= 7; i++)  canvas_px(cv, cx + i, cy - 12, c);
-    // Flukes (angled lines at bottom)
-    for (int i = 0; i < 8; i++) {
-        canvas_px(cv, cx - i, cy + 8 + i / 2, c);
-        canvas_px(cv, cx + i, cy + 8 + i / 2, c);
+    const float S = ANCHOR_ICON_S;
+    // Ring at the top
+    canvas_circle(cv, cx, (int)(cy - S + 4), 5, c, 2);
+    // Stock (crossbar) and shank
+    canvas_thick_line(cv, cx - 0.55f * S, cy - S + 13, cx + 0.55f * S, cy - S + 13, 1, c);
+    canvas_thick_line(cv, cx, cy - S + 9, cx, cy + S - 1, 1, c);
+    // Arms: an arc through the bottom of the shank
+    const float R = 0.8f * S;
+    const float acx = cx, acy = cy + S - 1 - R;
+    float px = 0, py = 0;
+    for (int deg = 20; deg <= 160; deg += 4) {
+        float a = deg * (float)DEG_TO_RAD;
+        float x = acx + R * cosf(a), y = acy + R * sinf(a);
+        if (deg > 20) canvas_thick_line(cv, px, py, x, y, 1, c);
+        px = x; py = y;
     }
-    // Small ring at top
-    canvas_circle(cv, cx, cy - 12, 4, c, 1);
+    // Fluke tips: small arrowheads at both ends of the arms, pointing up and out
+    for (int side = -1; side <= 1; side += 2) {
+        float a = (side > 0 ? 20 : 160) * (float)DEG_TO_RAD;
+        int ex = (int)(acx + R * cosf(a)), ey = (int)(acy + R * sinf(a));
+        canvas_triangle(cv, ex + side * 4, ey - 7, ex - side * 4, ey + 1, ex + side * 5, ey + 2, c);
+    }
 }
 
 // ── Save/load anchor state to NVS ────────────────────────────────────────────
@@ -274,6 +401,61 @@ static void update_alarm_lbl(int n) {
         g_state[n].alarm_armed ? lv_color_make(180, 30, 30) : lv_color_make(40, 60, 90), 0);
 }
 
+// ── Moving the anchor ────────────────────────────────────────────────────────
+static bool anchor_moving(int n) { return !isnan(g_state[n].move_lat); }
+
+static void update_home_btn(int n) {
+    if (!a_home_btn[n] || !a_home_lbl[n]) return;
+    bool mv = anchor_moving(n);
+    lv_label_set_text(a_home_lbl[n], mv ? LV_SYMBOL_OK : LV_SYMBOL_HOME);
+    lv_obj_set_style_bg_color(a_home_btn[n], mv ? lv_color_make(30, 140, 60) : lv_color_make(40, 50, 75), 0);
+    lv_obj_set_style_bg_opa(a_home_btn[n], mv ? LV_OPA_COVER : LV_OPA_70, 0);
+}
+
+// Leave the anchor where it was
+static void anchor_cancel_move(int n) {
+    if (!anchor_moving(n)) return;
+    g_state[n].move_lat = NAN;
+    g_state[n].move_lon = NAN;
+    update_home_btn(n);
+    Serial.printf("[ANCHOR] s=%d move cancelled\n", n);
+}
+
+// Put the anchor at the new spot
+static void anchor_place(int n) {
+    if (!anchor_moving(n)) return;
+    g_state[n].anchor_lat  = g_state[n].move_lat;
+    g_state[n].anchor_lon  = g_state[n].move_lon;
+    g_state[n].move_lat    = NAN;
+    g_state[n].move_lon    = NAN;
+    g_state[n].max_drift_m = 0.0f;
+    anchor_save(n);
+    update_home_btn(n);
+    Serial.printf("[ANCHOR] s=%d moved to %.6f,%.6f\n", n, g_state[n].anchor_lat, g_state[n].anchor_lon);
+}
+
+// ── Drop Here feedback ───────────────────────────────────────────────────────
+#define DROP_FEEDBACK_MS 1500
+static void drop_feedback_end(lv_timer_t* t) {
+    int n = (int)(intptr_t)t->user_data;
+    a_drop_timer[n] = NULL;
+    if (!a_drop_btn[n] || !a_drop_lbl[n]) return;
+    lv_obj_set_style_bg_color(a_drop_btn[n], lv_color_make(30, 80, 150), 0);
+    lv_label_set_text(a_drop_lbl[n], "Drop Here");
+    lv_obj_center(a_drop_lbl[n]);
+}
+
+// Green "Anchor set", or red "No GPS", for DROP_FEEDBACK_MS
+static void drop_feedback(int n, bool ok) {
+    if (!a_drop_btn[n] || !a_drop_lbl[n]) return;
+    lv_obj_set_style_bg_color(a_drop_btn[n], ok ? lv_color_make(30, 140, 60) : lv_color_make(180, 30, 30), 0);
+    lv_label_set_text(a_drop_lbl[n], ok ? "Anchor set" : "No GPS");
+    lv_obj_center(a_drop_lbl[n]);
+    if (a_drop_timer[n]) lv_timer_del(a_drop_timer[n]);
+    a_drop_timer[n] = lv_timer_create(drop_feedback_end, DROP_FEEDBACK_MS, (void*)(intptr_t)n);
+    lv_timer_set_repeat_count(a_drop_timer[n], 1);
+}
+
 // ── Create ────────────────────────────────────────────────────────────────────
 void anchor_display_create(int n) {
     if (n < 0 || n >= NUM_SCREENS) return;
@@ -295,7 +477,10 @@ void anchor_display_create(int n) {
     g_state[n].max_drift_m    = 0.0f;
     g_state[n].last_own_lat   = NAN;
     g_state[n].last_own_lon   = NAN;
+    g_state[n].move_lat       = NAN;
+    g_state[n].move_lon       = NAN;
     anchor_load(n);
+    g_state_loaded[n] = true;
 
     lv_obj_t* parent = get_screen_obj(n);
     if (!parent) return;
@@ -343,29 +528,45 @@ void anchor_display_create(int n) {
     a_depth_lbl_used[n] = false;
 
     // ── D-pad: anchor nudge buttons (bottom-right of map area) ───────────────
-    // Each tap moves anchor by 10% of alarm radius. Uses symbol font (no inter_* needed).
+    // Each arrow press moves the new anchor spot by 10% of the alarm radius.
+    // The view stays on the current anchor and the new spot flashes; the
+    // centre button (a tick while moving) places it. With no press for
+    // ANCHOR_MOVE_CANCEL_MS the move is cancelled. When not moving, the centre
+    // button (home) starts a move to the boat's position.
+    // Symbols are from the built-in 14 px font, shown at twice the size.
     {
+        const int xr = SCR_W - 4 - DPAD_BTN;                 // right column
+        const int xc = xr - DPAD_BTN - DPAD_GAP;             // centre column
+        const int xl = xc - DPAD_BTN - DPAD_GAP;             // left column
+        const int yb = MAP_H - 4 - DPAD_BTN;                 // bottom row
+        const int ym = yb - DPAD_BTN - DPAD_GAP;             // middle row
+        const int yt = ym - DPAD_BTN - DPAD_GAP;             // top row
         struct DpadDef { int x, y, dir; const char* sym; };
         const DpadDef dp[5] = {
-            { 408, 282, 0, LV_SYMBOL_UP    },   // ▲ North
-            { 374, 318, 1, LV_SYMBOL_LEFT  },   // ◄ West
-            { 442, 318, 2, LV_SYMBOL_RIGHT },   // ► East
-            { 408, 354, 3, LV_SYMBOL_DOWN  },   // ▼ South
-            { 408, 318, 4, LV_SYMBOL_HOME  },   // ⌂ Recentre anchor on boat
+            { xc, yt, 0, LV_SYMBOL_UP    },   // North
+            { xl, ym, 1, LV_SYMBOL_LEFT  },   // West
+            { xr, ym, 2, LV_SYMBOL_RIGHT },   // East
+            { xc, yb, 3, LV_SYMBOL_DOWN  },   // South
+            { xc, ym, 4, LV_SYMBOL_HOME  },   // Home (boat) / tick (place)
         };
         for (int d = 0; d < 5; d++) {
             lv_obj_t* btn = lv_obj_create(a_bg[n]);
             lv_obj_remove_style_all(btn);
-            lv_obj_set_size(btn, 34, 34);
+            lv_obj_set_size(btn, DPAD_BTN, DPAD_BTN);
             lv_obj_set_pos(btn, dp[d].x, dp[d].y);
             lv_obj_set_style_bg_color(btn, lv_color_make(40, 50, 75), 0);
             lv_obj_set_style_bg_opa(btn, LV_OPA_70, 0);
-            lv_obj_set_style_radius(btn, 5, 0);
+            lv_obj_set_style_bg_color(btn, lv_color_make(80, 100, 150), LV_STATE_PRESSED);
+            lv_obj_set_style_radius(btn, 8, 0);
             lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_t* lbl = lv_label_create(btn);
             lv_label_set_text(lbl, dp[d].sym);
             lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+            lv_obj_set_style_transform_pivot_x(lbl, LV_PCT(50), 0);
+            lv_obj_set_style_transform_pivot_y(lbl, LV_PCT(50), 0);
+            lv_obj_set_style_transform_zoom(lbl, 512, 0);   // 2x
             lv_obj_center(lbl);
+            if (dp[d].dir == 4) { a_home_btn[n] = btn; a_home_lbl[n] = lbl; }
             // user_data: screen index in upper byte, direction in lower byte
             lv_obj_set_user_data(btn, (void*)(intptr_t)((n << 8) | dp[d].dir));
             lv_obj_add_event_cb(btn, [](lv_event_t* e) {
@@ -373,24 +574,37 @@ void anchor_display_create(int n) {
                 intptr_t ud = (intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
                 int s   = (int)(ud >> 8);
                 int dir = (int)(ud & 0xFF);
-                if (isnan(g_state[s].anchor_lat) || isnan(g_state[s].anchor_lon)) return;
-                float step_m = g_state[s].radius_m * 0.10f;
-                float dlat = step_m / 111111.0f;
-                float dlon = step_m / (111111.0f * cosf(g_state[s].anchor_lat * (float)DEG_TO_RAD));
-                switch (dir) {
-                    case 0: g_state[s].anchor_lat += dlat; break;  // North
-                    case 1: g_state[s].anchor_lon -= dlon; break;  // West
-                    case 2: g_state[s].anchor_lon += dlon; break;  // East
-                    case 3: g_state[s].anchor_lat -= dlat; break;  // South
-                    case 4:  // Recentre: move anchor to current boat position
-                        if (!isnan(g_state[s].last_own_lat) && !isnan(g_state[s].last_own_lon)) {
-                            g_state[s].anchor_lat = g_state[s].last_own_lat;
-                            g_state[s].anchor_lon = g_state[s].last_own_lon;
-                        }
-                        break;
+                AnchorState& st = g_state[s];
+                if (dir == 4) {
+                    if (anchor_moving(s)) { anchor_place(s); return; }   // tick
+                    if (isnan(st.last_own_lat) || isnan(st.last_own_lon)) return;
+                    if (isnan(st.anchor_lat) || isnan(st.anchor_lon)) {
+                        // No anchor yet: set it at the boat straight away
+                        st.anchor_lat = st.last_own_lat;
+                        st.anchor_lon = st.last_own_lon;
+                        st.max_drift_m = 0.0f;
+                        anchor_save(s);
+                        return;
+                    }
+                    st.move_lat = st.last_own_lat;
+                    st.move_lon = st.last_own_lon;
+                    st.move_ms  = millis();
+                    update_home_btn(s);
+                    return;
                 }
-                g_state[s].max_drift_m = 0.0f;
-                anchor_save(s);
+                if (isnan(st.anchor_lat) || isnan(st.anchor_lon)) return;
+                if (!anchor_moving(s)) { st.move_lat = st.anchor_lat; st.move_lon = st.anchor_lon; }
+                float step_m = st.radius_m * 0.10f;
+                float dlat = step_m / 111111.0f;
+                float dlon = step_m / (111111.0f * cosf(st.move_lat * (float)DEG_TO_RAD));
+                switch (dir) {
+                    case 0: st.move_lat += dlat; break;  // North
+                    case 1: st.move_lon -= dlon; break;  // West
+                    case 2: st.move_lon += dlon; break;  // East
+                    case 3: st.move_lat -= dlat; break;  // South
+                }
+                st.move_ms = millis();
+                update_home_btn(s);
             }, LV_EVENT_CLICKED, NULL);
         }
     }
@@ -414,6 +628,7 @@ void anchor_display_create(int n) {
     lv_obj_set_size(btn_minus, 52, 44);
     lv_obj_set_pos(btn_minus, 6, by);
     lv_obj_set_style_bg_color(btn_minus, lv_color_make(50, 50, 70), 0);
+    lv_obj_set_style_bg_color(btn_minus, lv_color_make(110, 150, 220), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(btn_minus, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(btn_minus, 6, 0);
     lv_obj_add_flag(btn_minus, LV_OBJ_FLAG_CLICKABLE);
@@ -436,6 +651,7 @@ void anchor_display_create(int n) {
     lv_obj_set_size(btn_plus, 52, 44);
     lv_obj_set_pos(btn_plus, 118, by);
     lv_obj_set_style_bg_color(btn_plus, lv_color_make(50, 50, 70), 0);
+    lv_obj_set_style_bg_color(btn_plus, lv_color_make(110, 150, 220), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(btn_plus, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(btn_plus, 6, 0);
     lv_obj_add_flag(btn_plus, LV_OBJ_FLAG_CLICKABLE);
@@ -451,10 +667,13 @@ void anchor_display_create(int n) {
     lv_obj_set_size(btn_drop, 120, 44);
     lv_obj_set_pos(btn_drop, SCR_W / 2 - 60, by);
     lv_obj_set_style_bg_color(btn_drop, lv_color_make(30, 80, 150), 0);
+    lv_obj_set_style_bg_color(btn_drop, lv_color_make(110, 150, 220), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(btn_drop, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(btn_drop, 6, 0);
     lv_obj_add_flag(btn_drop, LV_OBJ_FLAG_CLICKABLE);
+    a_drop_btn[n] = btn_drop;
     lv_obj_t* lbl_drop = lv_label_create(btn_drop);
+    a_drop_lbl[n] = lbl_drop;
     lv_label_set_text(lbl_drop, "Drop Here");
     lv_obj_set_style_text_color(lbl_drop, lv_color_white(), 0);
     lv_obj_set_style_text_font(lbl_drop, &inter_16, 0);
@@ -468,6 +687,7 @@ void anchor_display_create(int n) {
     lv_obj_set_style_bg_color(btn_alarm,
         g_state[n].alarm_armed ? lv_color_make(180, 30, 30) : lv_color_make(40, 60, 90), 0);
     lv_obj_set_style_bg_opa(btn_alarm, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(btn_alarm, lv_color_make(110, 150, 220), LV_STATE_PRESSED);
     lv_obj_set_style_radius(btn_alarm, 6, 0);
     lv_obj_add_flag(btn_alarm, LV_OBJ_FLAG_CLICKABLE);
     a_alarm_lbl[n] = lv_label_create(btn_alarm);
@@ -509,11 +729,17 @@ void anchor_display_create(int n) {
             float lat = g_state[s].last_own_lat;
             float lon = g_state[s].last_own_lon;
             if (!isnan(lat) && !isnan(lon)) {
+                g_state[s].move_lat    = NAN;     // Drop Here replaces any move
+                g_state[s].move_lon    = NAN;
+                update_home_btn(s);
                 g_state[s].anchor_lat  = lat;
                 g_state[s].anchor_lon  = lon;
                 g_state[s].max_drift_m = 0.0f;
                 anchor_save(s);
+                drop_feedback(s, true);
                 Serial.printf("[ANCHOR] s=%d dropped at %.6f,%.6f\n", s, lat, lon);
+            } else {
+                drop_feedback(s, false);
             }
         }
     }, LV_EVENT_CLICKED, NULL);
@@ -577,10 +803,139 @@ void anchor_display_touch(int n, int x, int y) {
     Serial.printf("[ANCHOR] s=%d tap→anchor %.6f,%.6f\n", n, new_lat, new_lon);
 }
 
+// ── Own position ─────────────────────────────────────────────────────────────
+// Called every 100 ms with the latest position and when it arrived (millis,
+// 0 = never). Leaves out fixes that jump further than the boat could move.
+void anchor_gps_update(float lat, float lon, uint32_t pos_ms) {
+    uint32_t now = millis();
+    g_gps_ok = pos_ms != 0 && !isnan(lat) && !isnan(lon) && (now - pos_ms) < ANCHOR_GPS_LOST_MS;
+    if (!g_gps_ok || pos_ms == g_pos_seen_ms) return;   // nothing new
+    g_pos_seen_ms = pos_ms;
+    if (isnan(g_pos_lat)) {                              // first fix
+        g_pos_lat = lat; g_pos_lon = lon; g_pos_good_ms = now; g_cand_count = 0;
+        return;
+    }
+    float d = haversine_m(g_pos_lat, g_pos_lon, lat, lon);
+    float allowed = BAD_FIX_BASE_M + BAD_FIX_SPEED_MS * (float)(now - g_pos_good_ms) / 1000.0f;
+    if (d <= allowed) {
+        if (g_cand_count) Serial.printf("[ANCHOR] position back after a jump\n");
+        g_pos_lat = lat; g_pos_lon = lon; g_pos_good_ms = now; g_cand_count = 0;
+        return;
+    }
+    // Too far: ignore it, and take the new place only if the fixes keep
+    // agreeing on it for BAD_FIX_ACCEPT_MS
+    float dc = g_cand_count ? haversine_m(g_cand_lat, g_cand_lon, lat, lon) : 1e9f;
+    float allowed_c = BAD_FIX_BASE_M + BAD_FIX_SPEED_MS * (float)(now - g_cand_ms) / 1000.0f;
+    if (g_cand_count && dc <= allowed_c) {
+        g_cand_count++;
+    } else {
+        g_cand_count = 1;
+        g_cand_first_ms = now;
+        g_bad_fixes++;
+        Serial.printf("[ANCHOR] position jumped %.0f m - ignored unless it holds for %lu s (%lu so far)\n",
+                      d, (unsigned long)(BAD_FIX_ACCEPT_MS / 1000), (unsigned long)g_bad_fixes);
+    }
+    g_cand_lat = lat; g_cand_lon = lon; g_cand_ms = now;
+    if (now - g_cand_first_ms >= BAD_FIX_ACCEPT_MS) {
+        g_pos_lat = lat; g_pos_lon = lon; g_pos_good_ms = now; g_cand_count = 0;
+        Serial.printf("[ANCHOR] position moved %.0f m (held for %lu s)\n", d, (unsigned long)(BAD_FIX_ACCEPT_MS / 1000));
+    }
+}
+
+// ── Alarm (every anchor screen, shown or not) ───────────────────────────────
+// Beeps every ANCHOR_ALARM_REPEAT_MS while outside the circle, or with no
+// GPS. ALARM ON is enough; it doesn't depend on the Buzzer setting.
+void anchor_alarm_check(int n) {
+    if (n < 0 || n >= NUM_SCREENS) return;
+    AnchorState& st = g_state[n];
+    if (!g_state_loaded[n]) {
+        // Screen not built yet (never shown since start-up): read its settings
+        st.move_lat = NAN;
+        st.move_lon = NAN;
+        st.last_own_lat = NAN;
+        st.last_own_lon = NAN;
+        anchor_load(n);
+        g_state_loaded[n] = true;
+    }
+    bool has_anchor = !isnan(st.anchor_lat) && !isnan(st.anchor_lon);
+    if (!st.alarm_armed || !has_anchor) { st.last_alarm_ms = 0; return; }
+    int kind = AA_NONE;
+    float dist_m = NAN;
+    if (!g_gps_ok) {
+        kind = AA_NO_GPS;
+    } else {
+        dist_m = haversine_m(g_pos_lat, g_pos_lon, st.anchor_lat, st.anchor_lon);
+        if (dist_m > st.max_drift_m) st.max_drift_m = dist_m;
+        if (dist_m > st.radius_m) kind = AA_OUTSIDE;
+    }
+    if (kind == AA_NONE) {
+        if (st.last_alarm_ms) Serial.printf("[ANCHOR] t=%lu s=%d alarm stopped\n", (unsigned long)millis(), n);
+        st.last_alarm_ms = 0;   // beep straight away next time
+        return;
+    }
+    // The message shows the first screen that is alarming
+    if (g_alarm_kind == AA_NONE) { g_alarm_kind = kind; g_alarm_dist = dist_m; }
+    uint32_t now_ms = millis();
+    if (st.last_alarm_ms == 0 || now_ms - st.last_alarm_ms >= ANCHOR_ALARM_REPEAT_MS) {
+        if (st.last_alarm_ms == 0)
+            Serial.printf("[ANCHOR] t=%lu s=%d alarm started: %s %.1f m, radius %.0f m\n", (unsigned long)now_ms, n,
+                          kind == AA_NO_GPS ? "no GPS" : "outside", dist_m, st.radius_m);
+        st.last_alarm_ms = now_ms ? now_ms : 1;
+        trigger_buzzer_alarm();
+    }
+}
+
+void anchor_alarm_begin() { g_alarm_kind = AA_NONE; g_alarm_dist = NAN; }
+
+// The alarm message, on top of whichever screen is showing. Touches pass
+// through it, so the screens can still be swiped and ALARM OFF pressed.
+void anchor_alarm_banner_update() {
+    if (g_alarm_kind == AA_NONE) {
+        if (g_alarm_banner) lv_obj_add_flag(g_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+        g_alarm_banner_logged = false;
+        return;
+    }
+    if (!g_alarm_banner) {
+        g_alarm_banner = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(g_alarm_banner);
+        lv_obj_set_size(g_alarm_banner, 420, 64);
+        lv_obj_align(g_alarm_banner, LV_ALIGN_TOP_MID, 0, 34);
+        lv_obj_set_style_bg_color(g_alarm_banner, lv_color_make(190, 20, 20), 0);
+        lv_obj_set_style_bg_opa(g_alarm_banner, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(g_alarm_banner, 10, 0);
+        lv_obj_set_style_border_color(g_alarm_banner, lv_color_white(), 0);
+        lv_obj_set_style_border_width(g_alarm_banner, 2, 0);
+        lv_obj_clear_flag(g_alarm_banner, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        make_anchor_icon(g_alarm_banner, 34, 32, 18, lv_color_white());
+        g_alarm_banner_lbl = lv_label_create(g_alarm_banner);
+        lv_obj_set_style_text_color(g_alarm_banner_lbl, lv_color_white(), 0);
+        lv_obj_set_style_text_font(g_alarm_banner_lbl, &inter_24, 0);
+        lv_obj_set_style_text_align(g_alarm_banner_lbl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_center(g_alarm_banner_lbl);
+    }
+    char buf[48];
+    if (g_alarm_kind == AA_NO_GPS) snprintf(buf, sizeof(buf), "ANCHOR ALARM: NO GPS");
+    else snprintf(buf, sizeof(buf), "ANCHOR ALARM: %.0f m", g_alarm_dist);
+    lv_label_set_text(g_alarm_banner_lbl, buf);
+    lv_obj_align(g_alarm_banner_lbl, LV_ALIGN_CENTER, 24, 0);   // right of the anchor
+    // Flash: solid for 700 ms, dim for 300 ms
+    lv_obj_set_style_bg_opa(g_alarm_banner, (millis() % 1000) < 700 ? LV_OPA_COVER : LV_OPA_60, 0);
+    if (lv_obj_has_flag(g_alarm_banner, LV_OBJ_FLAG_HIDDEN) || !g_alarm_banner_logged) {
+        Serial.printf("[ANCHOR] t=%lu banner shown: %s\n", (unsigned long)millis(), buf);
+        g_alarm_banner_logged = true;
+    }
+    lv_obj_clear_flag(g_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(g_alarm_banner);
+}
+
 // ── Update (called every loop tick) ─────────────────────────────────────────
 void anchor_display_update(int n, float own_lat, float own_lon,
                            float cog_deg, float sog_ms, float depth_m) {
     if (!a_created[n] || !a_canvas[n]) return;
+
+    // Use the position with bad fixes left out; none if the GPS is lost
+    own_lat = g_gps_ok ? g_pos_lat : NAN;
+    own_lon = g_gps_ok ? g_pos_lon : NAN;
 
     // Store own position for tap-to-anchor conversion
     g_state[n].last_own_lat = own_lat;
@@ -599,6 +954,9 @@ void anchor_display_update(int n, float own_lat, float own_lon,
         g_state[n].last_track_ms = now;
     }
 
+    // A move with the arrows that is left without the tick is cancelled
+    if (anchor_moving(n) && now - g_state[n].move_ms >= ANCHOR_MOVE_CANCEL_MS) anchor_cancel_move(n);
+
     // Anchor state
     bool has_anchor = !isnan(g_state[n].anchor_lat) && !isnan(g_state[n].anchor_lon);
     float dist_m = NAN, brg_to_anchor = NAN;
@@ -607,15 +965,6 @@ void anchor_display_update(int n, float own_lat, float own_lon,
         brg_to_anchor = bearing_deg(own_lat, own_lon, g_state[n].anchor_lat, g_state[n].anchor_lon);
         if (dist_m > g_state[n].max_drift_m) g_state[n].max_drift_m = dist_m;
 
-        // Trigger alarm if armed and outside radius — respect cooldown from buzzer settings
-        if (g_state[n].alarm_armed && dist_m > g_state[n].radius_m) {
-            uint32_t now_ms = millis();
-            uint32_t cooldown_ms = (buzzer_cooldown_sec == 0) ? 0 : (uint32_t)buzzer_cooldown_sec * 1000UL;
-            if (now_ms - g_state[n].last_alarm_ms >= cooldown_ms) {
-                g_state[n].last_alarm_ms = now_ms;
-                trigger_buzzer_alert();
-            }
-        }
     }
 
     // ── Redraw canvas ────────────────────────────────────────────────────────
@@ -656,7 +1005,19 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     canvas_circle(a_canvas[n], CX, MAP_CY, ALARM_RING_R, ring_col, 2);
 
     // ── Draw anchor icon at centre ────────────────────────────────────────────
-    if (has_anchor) {
+    if (has_anchor && anchor_moving(n)) {
+        // Current anchor dimmed; the new spot flashes, with its alarm circle
+        canvas_anchor(a_canvas[n], CX, MAP_CY, ANCHOR_COL_OLD);
+        float north = (g_state[n].move_lat - ref_lat) * 111111.0f;
+        float east  = (g_state[n].move_lon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
+        int mx = CX + (int)(east * px_per_m);
+        int my = MAP_CY - (int)(north * px_per_m);
+        canvas_circle(a_canvas[n], mx, my, ALARM_RING_R, ANCHOR_COL_OLD, 1);
+        if ((now / ANCHOR_FLASH_MS) % 2 == 0) {
+            canvas_anchor(a_canvas[n], mx, my, ANCHOR_COL);
+            canvas_circle(a_canvas[n], mx, my, 26, ANCHOR_COL, 2);
+        }
+    } else if (has_anchor) {
         canvas_anchor(a_canvas[n], CX, MAP_CY, ANCHOR_COL);
     } else {
         // Show a crosshair until anchor is set
@@ -688,9 +1049,13 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     if (!a_status_lbl[n]) return;
     char buf[80];
     if (!has_gps) {
-        snprintf(buf, sizeof(buf), "No GPS");
+        snprintf(buf, sizeof(buf), "No GPS position");
     } else if (!has_anchor) {
-        snprintf(buf, sizeof(buf), "Tap map or Drop Here to set anchor");
+        snprintf(buf, sizeof(buf), "Drop Here to set anchor");
+    } else if (anchor_moving(n)) {
+        float mv = haversine_m(g_state[n].anchor_lat, g_state[n].anchor_lon,
+                               g_state[n].move_lat, g_state[n].move_lon);
+        snprintf(buf, sizeof(buf), "Moving anchor %.0fm - green button to place", mv);
     } else {
         float brg_from = isnan(brg_to_anchor) ? 0.0f :
             fmodf(brg_to_anchor + 180.0f, 360.0f);  // bearing FROM anchor
@@ -721,6 +1086,11 @@ void anchor_display_destroy(int n) {
     a_status_lbl[n] = NULL;
     a_alarm_lbl[n]  = NULL;
     a_radius_lbl[n] = NULL;
+    a_home_btn[n]   = NULL;
+    a_home_lbl[n]   = NULL;
+    if (a_drop_timer[n]) { lv_timer_del(a_drop_timer[n]); a_drop_timer[n] = NULL; }
+    a_drop_btn[n]   = NULL;
+    a_drop_lbl[n]   = NULL;
     a_depth_lbl[n]  = NULL;
     a_depth_lbl_used[n] = false;
     // Track PSRAM buffers are intentionally kept across destroy/create
