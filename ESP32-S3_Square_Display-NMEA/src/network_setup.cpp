@@ -723,6 +723,17 @@ void save_preferences(bool skip_screen_blobs = false) {
 } // end save_preferences
 
 // Load preferences and screen configs from NVS or SD fallback
+bool save_screen_config_now(int s);
+static bool gnum_alarms_moved = false;   // set by load_preferences(); saved in main setup
+
+// Save the screens once after load_preferences() moved the Gauge + Value alarms
+void save_moved_gnum_alarms() {
+    if (!gnum_alarms_moved) return;
+    gnum_alarms_moved = false;
+    for (int s = 0; s < NUM_SCREENS; ++s) save_screen_config_now(s);
+    Serial.println("[CONFIG] Gauge + Value alarm settings saved in their new place");
+}
+
 void load_preferences() {
     // Load settings (WiFi, Signalk) from SETTINGS_NAMESPACE
     preferences.end();
@@ -952,6 +963,33 @@ void load_preferences() {
 
     if (restored_from_sd) {
         Serial.println("[CONFIG RESTORE] Screen configs restored from SD after NVS was blank/default.");
+    }
+
+    // Gauge + Value centre alarms used to share the bottom gauge's zone 1/2
+    // slots. Move them to their own slots once, so the bottom gauge can be
+    // shown on Gauge + Value screens. Every screen is marked, so a screen
+    // changed to Gauge + Value later keeps its bottom gauge zones.
+    for (int s = 0; s < NUM_SCREENS; ++s) {
+        ScreenConfig& c = screen_configs[s];
+        if (strncmp(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0])) == 0) continue;
+        if (c.display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
+            GNUM_LOW_THRESH(c)  = c.min[1][1];
+            GNUM_LOW_ON(c)      = c.buzzer[1][1];
+            GNUM_HIGH_THRESH(c) = c.max[1][2];
+            GNUM_HIGH_ON(c)     = c.buzzer[1][2];
+            for (int z = 1; z <= 2; ++z) {   // these held the alarms, not zones
+                c.min[1][z] = c.max[1][z] = 0.0f;
+                c.buzzer[1][z] = 0;
+            }
+            Serial.printf("[CONFIG] screen %d: Gauge + Value alarms moved (low %s %.2f, high %s %.2f)\n", s + 1,
+                          GNUM_LOW_ON(c) ? "on" : "off", GNUM_LOW_THRESH(c),
+                          GNUM_HIGH_ON(c) ? "on" : "off", GNUM_HIGH_THRESH(c));
+        } else {
+            GNUM_LOW_THRESH(c) = GNUM_HIGH_THRESH(c) = 0.0f;
+            GNUM_LOW_ON(c) = GNUM_HIGH_ON(c) = 0;
+        }
+        strncpy(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0]));
+        gnum_alarms_moved = true;
     }
 
     // Copy loaded calibration into gauge_cal for runtime use
@@ -1762,13 +1800,13 @@ void handle_gauges_screen() {
     html += "<div style='margin-bottom:8px;'><label>Font Color: <input name='gauge_num_center_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].gauge_num_center_font_color[0] ? screen_configs[s].gauge_num_center_font_color : "#FFFFFF") + "'></label></div>";
     // Center number alarms
     html += "<div class='icon-section'><h5 style='margin:0 0 8px;'>Alarms</h5><div style='display:flex;gap:16px;flex-wrap:wrap;'>";
-    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].min[1][1]) + "' style='width:90px'></label> ";
+    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_LOW_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_low_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][1]) html += " checked";
+    if (GNUM_LOW_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div>";
-    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
+    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_HIGH_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_high_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][2]) html += " checked";
+    if (GNUM_HIGH_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div></div></div>";
     } // end displayType == DISPLAY_TYPE_GAUGE_NUMBER
     flushHtml();
@@ -2207,14 +2245,13 @@ void handle_save_gauges() {
                     }
 
                     // Save gauge+number center alarm thresholds — only for GAUGE_NUMBER screens
-                    // min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
                     if (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
                         if (config_server.hasArg("gnum_low_thresh_" + String(s)))
-                            screen_configs[s].min[1][1] = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][1] = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
+                            GNUM_LOW_THRESH(screen_configs[s]) = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
+                        GNUM_LOW_ON(screen_configs[s]) = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
                         if (config_server.hasArg("gnum_high_thresh_" + String(s)))
-                            screen_configs[s].max[1][2] = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][2] = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
+                            GNUM_HIGH_THRESH(screen_configs[s]) = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
+                        GNUM_HIGH_ON(screen_configs[s]) = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
                     }
                     
                     // Graph chart type
@@ -3187,9 +3224,7 @@ void handle_needles_page() {
         int t = screen_configs[screen].display_type;
         String n = String(screen + 1);
         String note;
-        if (t == DISPLAY_TYPE_GAUGE_NUMBER && gauge == 1)
-            note = "Screen " + n + " is a Gauge + Value screen, which has only the top needle.";
-        else if (t == DISPLAY_TYPE_GAUGE && gauge == 1 && !screen_configs[screen].show_bottom)
+        if ((t == DISPLAY_TYPE_GAUGE || t == DISPLAY_TYPE_GAUGE_NUMBER) && gauge == 1 && !screen_configs[screen].show_bottom)
             note = "The bottom gauge is switched off on screen " + n + ", so this needle isn't shown.";
         else if (t != DISPLAY_TYPE_GAUGE && t != DISPLAY_TYPE_GAUGE_NUMBER)
             note = "Screen " + n + " is a " + typeName(screen) + " screen, which doesn't use gauge needles.";

@@ -69,6 +69,7 @@ std::vector<String> get_all_signalk_paths();
 
 // Load persisted preferences and screen configs (from NVS or SD fallback)
 void load_preferences();
+void save_moved_gnum_alarms();
 
 // Dump loaded `screen_configs` to the log for debugging
 void dump_screen_configs();

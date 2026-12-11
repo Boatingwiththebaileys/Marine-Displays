@@ -288,10 +288,23 @@ bool apply_screen_visuals_for_one(int s) {
             quad_number_display_destroy(s);
             graph_display_destroy(s);
             attitude_display_destroy(s);
+            // Bottom gauge (needle and icon) when "Show Bottom Gauge" is ticked
             lv_obj_t *lower_needle = get_lower_needle_obj_for_screen(s);
-            if (lower_needle) lv_obj_add_flag(lower_needle, LV_OBJ_FLAG_HIDDEN);
+            if (lower_needle) {
+                if (screen_configs[s].show_bottom) lv_obj_clear_flag(lower_needle, LV_OBJ_FLAG_HIDDEN);
+                else                               lv_obj_add_flag(lower_needle, LV_OBJ_FLAG_HIDDEN);
+            }
             lv_obj_t *bot = get_bottom_icon_obj_for_screen(s);
-            if (bot) lv_obj_add_flag(bot, LV_OBJ_FLAG_HIDDEN);
+            if (bot) {
+                const char *bp = screen_configs[s].icon_paths[1];
+                if (screen_configs[s].show_bottom && bp && bp[0] != '\0') {
+                    lv_img_set_src(bot, bp);
+                    lv_obj_set_style_img_opa(bot, LV_OPA_COVER, 0);
+                    lv_obj_clear_flag(bot, LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_add_flag(bot, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
             lv_obj_t *top_icon = get_top_icon_obj_for_screen(s);
             const char *p = screen_configs[s].icon_paths[0];
             ESP_LOGI(TAG_UIHOT, "[GAUGE_NUM] screen=%d icon_paths[0]=%p, value='%s', len=%d",

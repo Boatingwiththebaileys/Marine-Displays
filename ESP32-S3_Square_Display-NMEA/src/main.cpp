@@ -703,22 +703,23 @@ static void update_gauge_number_display_for_screen(int screen_num) {
     }
 
     // Buzzer alarm check for Gauge+Number center display
-    // min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
+    // Thresholds: GNUM_LOW_* / GNUM_HIGH_* (screen_config_c_api.h)
     if (!isnan(center_value) && buzzer_mode != 0) {
         extern uint16_t buzzer_cooldown_sec;
         unsigned long ALERT_COOLDOWN_MS = (buzzer_cooldown_sec == 0) ? 0UL : (unsigned long)buzzer_cooldown_sec * 1000UL;
         unsigned long now_buz = millis();
         bool cooldown_ok = (now_buz - last_buzzer_time > ALERT_COOLDOWN_MS);
-        bool la = (screen_configs[screen_idx].buzzer[1][1] != 0);
-        bool ha = (screen_configs[screen_idx].buzzer[1][2] != 0);
-        bool lf = la && (center_value < screen_configs[screen_idx].min[1][1]);
-        bool hf = ha && (center_value > screen_configs[screen_idx].max[1][2]);
+        const ScreenConfig& gc = screen_configs[screen_idx];
+        bool la = (GNUM_LOW_ON(gc) != 0);
+        bool ha = (GNUM_HIGH_ON(gc) != 0);
+        bool lf = la && (center_value < GNUM_LOW_THRESH(gc));
+        bool hf = ha && (center_value > GNUM_HIGH_THRESH(gc));
         if ((lf || hf) && (first_run_buzzer || cooldown_ok)) {
             if (now_buz - last_alarm_log_time > ALARM_LOG_INTERVAL_MS) {
                 Serial.printf("[ALARM GNUM] screen=%d center=%.2f low=%s(%.2f) high=%s(%.2f)\n",
                     screen_idx, center_value,
-                    lf ? "TRIP" : "ok", screen_configs[screen_idx].min[1][1],
-                    hf ? "TRIP" : "ok", screen_configs[screen_idx].max[1][2]);
+                    lf ? "TRIP" : "ok", GNUM_LOW_THRESH(gc),
+                    hf ? "TRIP" : "ok", GNUM_HIGH_THRESH(gc));
                 last_alarm_log_time = now_buz;
             }
             trigger_buzzer_alert();
@@ -1270,6 +1271,7 @@ void setup() {
     // Load persisted preferences BEFORE initializing the UI so dynamic image paths
     // are available during screen construction.
     load_preferences();
+    save_moved_gnum_alarms();   // once, after the Gauge + Value alarms moved slots
 
     // LVGL
     Lvgl_Init();
@@ -1765,14 +1767,14 @@ void loop() {
                                 }
                             }
                         }
-                        // Check gauge+number center alarm: min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
+                        // Check gauge+number center alarm (GNUM_LOW_* / GNUM_HIGH_*)
                         if (!fired && screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
                             String cpath = String(screen_configs[s].gauge_num_center_path);
                             if (cpath.length() > 0) {
                                 float cv = get_live_value_by_path(cpath);
                                 if (!isnan(cv)) {
-                                    bool lt = screen_configs[s].buzzer[1][1] && (cv < screen_configs[s].min[1][1]);
-                                    bool ht = screen_configs[s].buzzer[1][2] && (cv > screen_configs[s].max[1][2]);
+                                    bool lt = GNUM_LOW_ON(screen_configs[s]) && (cv < GNUM_LOW_THRESH(screen_configs[s]));
+                                    bool ht = GNUM_HIGH_ON(screen_configs[s]) && (cv > GNUM_HIGH_THRESH(screen_configs[s]));
                                     if (lt || ht) {
                                         trigger_buzzer_alert(); last_buzzer_time = now;
                                         first_run_buzzer = false; fired = true;
