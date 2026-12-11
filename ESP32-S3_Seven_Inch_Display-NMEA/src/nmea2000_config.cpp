@@ -717,6 +717,12 @@ static void handle_distance_log(const tN2kMsg& msg) {          // PGN 128275
     }
 }
 
+// Stamps the boat position, after it's written (0 means never)
+static void nav_position_arrived() {
+    const uint32_t t = millis();
+    g_nav_pos_ms = t ? t : 1;
+}
+
 static void handle_position_rapid(const tN2kMsg& msg) {        // PGN 129025
     double lat, lon;
     if (ParseN2kPositionRapid(msg, lat, lon)) {
@@ -728,6 +734,7 @@ static void handle_position_rapid(const tN2kMsg& msg) {        // PGN 129025
             g_nav_longitude = (float)lon;
             route_value(N2K_LONGITUDE, (float)lon);
         }
+        if (!N2kIsNA(lat) && !N2kIsNA(lon)) nav_position_arrived();
     }
 }
 
@@ -771,6 +778,7 @@ static void handle_gnss(const tN2kMsg& msg) {                  // PGN 129029
         }
         if (!N2kIsNA(lat)) g_nav_latitude  = (float)lat;
         if (!N2kIsNA(lon)) g_nav_longitude = (float)lon;
+        if (!N2kIsNA(lat) && !N2kIsNA(lon)) nav_position_arrived();
         if (!N2kIsNA(alt)) route_value(N2K_GNSS_ALTITUDE, (float)alt);
         route_value(N2K_GNSS_SATELLITES, (float)nSatellites);
         if (!N2kIsNA(hdop)) route_value(N2K_GNSS_HDOP, (float)hdop);

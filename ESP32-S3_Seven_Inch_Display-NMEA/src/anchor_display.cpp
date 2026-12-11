@@ -6,16 +6,19 @@
 //   - Anchor icon at centre (always)
 //   - Boat arrow plotted relative to anchor using current GPS
 //   - Track dots (PSRAM ring buffer, one per 5 s)
-//   - Tap anywhere on map → set anchor lat/lon at tapped position
 //   - [Drop Here] button → set anchor at current boat position
 //   - [−] / [+] buttons → adjust alarm radius in 5 m steps
-//   - [ALARM ON/OFF] toggle → arm/disarm buzzer
+//   - [ALARM ON/OFF] toggle → arm/disarm the alarm
 //   - Status bar: distance, bearing, max-drift, radius
 //
 // Scale: the alarm ring is always at ALARM_RING_R pixels from the screen
 // centre.  1 pixel = alarm_radius_m / ALARM_RING_R  metres.
+//
+// The alarm runs for every anchor screen, shown or not (anchor_alarm_check),
+// and shows as a banner over whichever screen is up: this board has no buzzer.
 
 #include "anchor_display.h"
+#include "anchor_gps.h"
 #include "screen_config_c_api.h"
 #include "signalk_config.h"
 #include "nmea2000_config.h"
@@ -104,13 +107,22 @@ struct AnchorState {
     uint16_t track_head;         // next write index
     uint16_t track_count;        // number of valid points
     uint32_t last_track_ms;      // last time a track point was stored
-    uint32_t last_alarm_ms;       // last time buzzer was triggered
+    bool    alarming;            // outside the circle or no GPS (for the log)
     // Last own-boat position (for tap-to-anchor coordinate conversion)
     float   last_own_lat;
     float   last_own_lon;
 };
 
 static AnchorState g_state[NUM_SCREENS];
+static bool g_state_loaded[NUM_SCREENS] = {};   // anchor, radius and alarm read from NVS
+static AnchorGps g_gps[NUM_SCREENS];            // position, bad fixes left out
+
+// What the banner shows: the first screen that is alarming
+enum AnchorAlarmKind { AA_NONE = 0, AA_OUTSIDE, AA_NO_GPS };
+static AnchorAlarmKind g_alarm_kind = AA_NONE;
+static float g_alarm_dist = NAN;
+static lv_obj_t* g_banner = NULL;
+static lv_obj_t* g_banner_lbl = NULL;
 
 // What the map shows: it's only redrawn when one of these changes
 struct AnchorDrawKey {
@@ -119,17 +131,6 @@ struct AnchorDrawKey {
 };
 static AnchorDrawKey g_drawn_key[NUM_SCREENS];
 static bool g_force_draw[NUM_SCREENS];      // set when the screen is built
-
-// ── Haversine distance (metres) ──────────────────────────────────────────────
-static float haversine_m(float lat1, float lon1, float lat2, float lon2) {
-    const float R = 6371000.0f;
-    float dlat = (lat2 - lat1) * (float)DEG_TO_RAD;
-    float dlon = (lon2 - lon1) * (float)DEG_TO_RAD;
-    float a = sinf(dlat / 2) * sinf(dlat / 2) +
-              cosf(lat1 * (float)DEG_TO_RAD) * cosf(lat2 * (float)DEG_TO_RAD) *
-              sinf(dlon / 2) * sinf(dlon / 2);
-    return R * 2.0f * atan2f(sqrtf(a), sqrtf(1.0f - a));
-}
 
 // ── Bearing from point1 to point2 (degrees, 0=N) ────────────────────────────
 static float bearing_deg(float lat1, float lon1, float lat2, float lon2) {
@@ -252,6 +253,7 @@ static void anchor_save(int n) {
 }
 
 static void anchor_load(int n) {
+    g_state_loaded[n] = true;
     char ns[16];
     snprintf(ns, sizeof(ns), "anchor_%d", n);
     Preferences prefs;
@@ -592,10 +594,94 @@ void anchor_display_touch(int n, int x, int y) {
     Serial.printf("[ANCHOR] s=%d tap→anchor %.6f,%.6f\n", n, new_lat, new_lon);
 }
 
+// ── Alarm ───────────────────────────────────────────────────────────────────
+void anchor_alarm_begin() { g_alarm_kind = AA_NONE; g_alarm_dist = NAN; }
+
+void anchor_alarm_check(int n, float lat, float lon, uint32_t pos_ms) {
+    if (n < 0 || n >= NUM_SCREENS) return;
+    AnchorState& st = g_state[n];
+    // Screens are only built when first shown: after a restart the alarm
+    // mustn't wait for that.
+    if (!g_state_loaded[n]) anchor_load(n);
+
+    const uint32_t now = millis();
+    switch (g_gps[n].update(now, lat, lon, pos_ms)) {
+        case AnchorGps::JUMPED: Serial.printf("[ANCHOR] s=%d position jumped: ignored unless it holds\n", n); break;
+        case AnchorGps::MOVED:  Serial.printf("[ANCHOR] s=%d new position held: accepted\n", n); break;
+        case AnchorGps::BACK:   Serial.printf("[ANCHOR] s=%d position back after a jump\n", n); break;
+        default: break;
+    }
+
+    AnchorAlarmKind kind = AA_NONE;
+    float dist_m = NAN;
+    if (!isnan(st.anchor_lat) && !isnan(st.anchor_lon)) {
+        if (!isnan(g_gps[n].lat())) {
+            dist_m = anchor_distance_m(g_gps[n].lat(), g_gps[n].lon(), st.anchor_lat, st.anchor_lon);
+            if (dist_m > st.max_drift_m) st.max_drift_m = dist_m;
+            if (dist_m > st.radius_m) kind = AA_OUTSIDE;
+        } else if (g_gps[n].lost(now)) {
+            kind = AA_NO_GPS;
+        }
+        if (!st.alarm_armed) kind = AA_NONE;
+    }
+    if (st.alarming != (kind != AA_NONE)) {
+        st.alarming = kind != AA_NONE;
+        if (st.alarming) Serial.printf("[ANCHOR] s=%d alarm: %s, %.1f m from the anchor, radius %.0f m\n", n,
+                                       kind == AA_NO_GPS ? "no GPS" : "outside", dist_m, st.radius_m);
+        else Serial.printf("[ANCHOR] s=%d alarm over\n", n);
+    }
+    if (g_alarm_kind == AA_NONE && kind != AA_NONE) { g_alarm_kind = kind; g_alarm_dist = dist_m; }
+}
+
+bool anchor_alarm_active() { return g_alarm_kind != AA_NONE; }
+
+// Across the full width in large text, swapping between white on red and red
+// on white: with no buzzer, it has to catch the eye. Touches pass through it,
+// so the screens can still be swiped and ALARM ON switched off.
+void anchor_alarm_banner_update() {
+    static int shown_phase = -1;    // -1 = hidden
+    if (g_alarm_kind == AA_NONE) {
+        if (g_banner && shown_phase >= 0) lv_obj_add_flag(g_banner, LV_OBJ_FLAG_HIDDEN);
+        shown_phase = -1;
+        return;
+    }
+    if (!g_banner) {
+        g_banner = lv_obj_create(lv_layer_top());
+        if (!g_banner) return;
+        lv_obj_remove_style_all(g_banner);
+        lv_obj_set_size(g_banner, SCR_W, 84);
+        lv_obj_set_pos(g_banner, 0, 0);
+        lv_obj_set_style_bg_opa(g_banner, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(g_banner, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        g_banner_lbl = lv_label_create(g_banner);
+        lv_obj_set_style_text_font(g_banner_lbl, &inter_48, 0);
+        lv_obj_center(g_banner_lbl);
+    }
+    char buf[40];
+    if (g_alarm_kind == AA_NO_GPS) snprintf(buf, sizeof(buf), "ANCHOR ALARM: NO GPS");
+    else snprintf(buf, sizeof(buf), "ANCHOR ALARM: %.0f m", g_alarm_dist);
+    lv_label_set_text(g_banner_lbl, buf);      // only redraws if it changed
+
+    // Change the styles only when the colours swap, so it redraws twice a second at most
+    const int phase = (millis() / 500) % 2;
+    if (phase == shown_phase) return;
+    const lv_color_t red = lv_color_make(200, 0, 0);
+    lv_obj_set_style_bg_color(g_banner, phase ? lv_color_white() : red, 0);
+    lv_obj_set_style_text_color(g_banner_lbl, phase ? red : lv_color_white(), 0);
+    if (shown_phase < 0) {
+        lv_obj_clear_flag(g_banner, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(g_banner);
+    }
+    shown_phase = phase;
+}
+
 // ── Update (called every loop tick) ─────────────────────────────────────────
-void anchor_display_update(int n, float own_lat, float own_lon,
-                           float cog_deg, float sog_ms, float depth_m) {
+void anchor_display_update(int n, float cog_deg, float sog_ms, float depth_m) {
     if (!a_created[n] || !a_canvas[n]) return;
+
+    // Bad fixes left out; none if the GPS is lost (see anchor_alarm_check)
+    const float own_lat = g_gps[n].lat();
+    const float own_lon = g_gps[n].lon();
 
     // Store own position for tap-to-anchor conversion
     g_state[n].last_own_lat = own_lat;
@@ -618,19 +704,8 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     bool has_anchor = !isnan(g_state[n].anchor_lat) && !isnan(g_state[n].anchor_lon);
     float dist_m = NAN, brg_to_anchor = NAN;
     if (has_gps && has_anchor) {
-        dist_m = haversine_m(own_lat, own_lon, g_state[n].anchor_lat, g_state[n].anchor_lon);
+        dist_m = anchor_distance_m(own_lat, own_lon, g_state[n].anchor_lat, g_state[n].anchor_lon);
         brg_to_anchor = bearing_deg(own_lat, own_lon, g_state[n].anchor_lat, g_state[n].anchor_lon);
-        if (dist_m > g_state[n].max_drift_m) g_state[n].max_drift_m = dist_m;
-
-        // Trigger alarm if armed and outside radius — respect cooldown from buzzer settings
-        if (g_state[n].alarm_armed && dist_m > g_state[n].radius_m) {
-            uint32_t now_ms = millis();
-            uint32_t cooldown_ms = (buzzer_cooldown_sec == 0) ? 0 : (uint32_t)buzzer_cooldown_sec * 1000UL;
-            if (now_ms - g_state[n].last_alarm_ms >= cooldown_ms) {
-                g_state[n].last_alarm_ms = now_ms;
-                trigger_buzzer_alert();
-            }
-        }
     }
 
     // ── Redraw canvas ────────────────────────────────────────────────────────
@@ -725,7 +800,7 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     if (!has_gps) {
         snprintf(buf, sizeof(buf), "No GPS");
     } else if (!has_anchor) {
-        snprintf(buf, sizeof(buf), "Tap map or Drop Here to set anchor");
+        snprintf(buf, sizeof(buf), "Drop Here to set the anchor");
     } else {
         float brg_from = isnan(brg_to_anchor) ? 0.0f :
             fmodf(brg_to_anchor + 180.0f, 360.0f);  // bearing FROM anchor

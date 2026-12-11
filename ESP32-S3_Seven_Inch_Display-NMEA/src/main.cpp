@@ -987,6 +987,42 @@ static float src_value(int s, int k, uint32_t max_age_ms, bool angle) {
 static float src_lat(int s, int k) { return screen_src_is_default(s, k) ? (float)g_nav_latitude  : src_value(s, k, 0, false); }
 static float src_lon(int s, int k) { return screen_src_is_default(s, k) ? (float)g_nav_longitude : src_value(s, k, 0, false); }
 
+// When the latest latitude + longitude arrived (millis, 0 = never): the older of the two
+static uint32_t src_pos_ms(int s, int klat, int klon) {
+    auto rx = [s](int k) {
+        return screen_src_is_default(s, k) ? (uint32_t)g_nav_pos_ms : get_sensor_rx_ms_by_path(screen_src_path(s, k));
+    };
+    const uint32_t a = rx(klat), o = rx(klon);
+    if (a == 0 || o == 0) return 0;
+    return (int32_t)(a - o) < 0 ? a : o;
+}
+
+// Anchor alarm: checked for every anchor screen, whichever screen is up and
+// also while the settings page is open (the display pauses then, the alarm
+// doesn't). Turns the backlight on if it has timed out, and keeps it on: the
+// banner is the only warning, as this board has no buzzer.
+static void anchor_alarm_loop() {
+    static uint32_t last_ms = 0;
+    if (millis() - last_ms < 100) return;
+    last_ms = millis();
+    anchor_alarm_begin();
+    for (int s = 0; s < NUM_SCREENS; s++) {
+        if (screen_configs[s].display_type != DISPLAY_TYPE_ANCHOR) continue;
+        // The time first: a fix arriving in between is then just seen again next time
+        const uint32_t pos_ms = src_pos_ms(s, OWN_SRC_LAT, OWN_SRC_LON);
+        anchor_alarm_check(s, src_lat(s, OWN_SRC_LAT), src_lon(s, OWN_SRC_LON), pos_ms);
+    }
+    anchor_alarm_banner_update();
+    if (anchor_alarm_active()) {
+        g_last_activity_ms = millis();
+        if (g_screen_is_off) {
+            g_screen_is_off = false;
+            Set_Backlight(LCD_Backlight);
+            Serial.println("[SCREEN] Screen on: anchor alarm");
+        }
+    }
+}
+
 // Whether slot k's heading is true (not magnetic)
 static int src_heading_true(int s, int k) {
     String p = screen_src_path(s, k);
@@ -1115,7 +1151,7 @@ extern "C" void update_needles_for_screen(int screen_num) {
                                 isnan(att_roll) ? 0.0f : att_roll - lvl_r, isnan(att_rot) ? 0.0f : att_rot);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_ANCHOR) {
-        // Anchor alarm — own-boat GPS position + COG/SOG (chosen sources)
+        // Anchor screen — COG/SOG (chosen sources); position: anchor_alarm_loop()
         float own_cog_deg = src_value(screen_idx, OWN_SRC_COG, 0, true);
         float own_sog_ms  = src_value(screen_idx, OWN_SRC_SOG, 0, false);
         // Depth source is stored in number_path as N2K field ID string (empty = none)
@@ -1123,9 +1159,7 @@ extern "C" void update_needles_for_screen(int screen_num) {
         if (screen_configs[screen_idx].number_path[0] != '\0') {
             depth_m = get_sensor_value_by_path(String(screen_configs[screen_idx].number_path));
         }
-        anchor_display_update(screen_idx,
-            src_lat(screen_idx, OWN_SRC_LAT), src_lon(screen_idx, OWN_SRC_LON),
-            own_cog_deg, own_sog_ms, depth_m);
+        anchor_display_update(screen_idx, own_cog_deg, own_sog_ms, depth_m);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_AIS) {
         // AIS radar display — N2K targets arrive via PGN handlers;
@@ -1638,6 +1672,8 @@ void loop() {
         reset_flush_stats();
     }
 #endif
+
+    anchor_alarm_loop();       // before the screen-off check and the early returns below
 
     // --- Screen-off timeout ---------------------------------------------------
     // g_last_activity_ms is updated on every touch in Lvgl_Touchpad_Read().

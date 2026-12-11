@@ -11,7 +11,7 @@ It features:
 - some other fixes (see below)
 
 Differences from the 4 inch board:
-- **no buzzer** so alerts are shown with icon colours only.
+- **no buzzer** so alerts make no sound. Gauges use icon colours, and the anchor alarm flashes a red banner over every screen and turns the screen back on if it has timed out.
 - **backlight** is on/off only (no dimming).
 - **no real-time clock** so time comes from Signal K / NMEA 2000 and is only kept while the display is powered.
 - **no onboard motion sensor** so an [I2C ICM90248 9-dof IMU](https://www.adafruit.com/product/4554) is integrated as an example.
