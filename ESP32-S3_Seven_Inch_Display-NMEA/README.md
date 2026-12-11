@@ -37,6 +37,8 @@ Differences from the 4 inch board:
 
 - **Data Setup page** — a new web page to configure NMEA 2000, NMEA 0183 and I2C source settings
 - **NMEA 2000** — added synthetic data for demonstration 
+- **One device per value** — two GPSs or two depth sounders no longer take turns on the same value. The **Data Sources** page (`/sources`) lists which device and instance each NMEA 2000 value comes from, and any others sending it.
+- **Second tank, battery and engine** — instance 1 now has its own fields for fuel, water and waste tanks, battery charge and temperature, and engine 2's boost, trim, load, torque, exhaust and gearbox.
 - **NMEA 0183** — added a new NMEA0183 data source accepting 29 sentence types from the onboard RS485 interface (UART1, RX GPIO15, TX GPIO16). Note this expects differential signal (i.e. NMEA0183 over RS422)
 - **ICM-20948 motion sensor** — a [9-degree-of-freedom IMU from Adafruit](https://www.adafruit.com/product/4554) is added on the touch screen's I2C bus as a demo sensor. Madgwick sensor fusion gives heading, pitch, roll and rate of turn, and includes level and compass calibration pages.
 - **Demonstration data for every source** — a simulated twin-engine boat feeds synthetic NMEA 2000, NMEA 0183 and I2C for setup and testing. 
