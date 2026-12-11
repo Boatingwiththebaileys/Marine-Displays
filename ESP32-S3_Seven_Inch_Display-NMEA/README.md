@@ -51,6 +51,8 @@ Differences from the 4 inch board:
 
 ### Fixes
 
+- **Anchor alarm** — works from any screen and after a restart, warns if the GPS stops, and ignores stray GPS fixes.
+- **AIS** — keeps the nearest 50 vessels (it stopped at the first 20 heard) and drops those not heard from for 10 minutes.
 - **Saving Network Setup** — no longer blanks the Signal K server.
 - **USB uploads no longer overwrite part of NVS** — The Arduino framework writes `boot_app0.bin` at 0xe000, which is inside NVS with these partition tables. The same fix for the other five displays is offered upstream as a separate pull request.
 - **Removed unused code**: the Waveshare demo panel, battery and WiFi-test drivers, and the QMI8658 IMU driver (the 7" board has no QMI8658). Flash use fell by 13 KB.

@@ -7,9 +7,6 @@ extern "C" {
 #include "lvgl.h"
 #include <stdint.h>
 
-// Maximum number of AIS targets to track and render
-#define AIS_MAX_TARGETS 20
-
 // AIS range presets (nautical miles) — stored in ScreenConfig.graph_time_range
 // (repurposed for AIS when display_type == DISPLAY_TYPE_AIS)
 typedef enum {
@@ -47,7 +44,7 @@ void ais_fetch_targets(const char* server_ip, uint16_t server_port);
 void ais_n2k_update_position(uint32_t mmsi, double lat, double lon,
                              double cog_deg, double sog_kn);
 
-// Update the name of an existing AIS target (from PGN 129794 / 129809).
+// Set the name of an AIS target, heard yet or not (from PGN 129794 / 129809).
 void ais_n2k_update_name(uint32_t mmsi, const char* name);
 
 #ifdef __cplusplus
