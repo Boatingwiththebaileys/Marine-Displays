@@ -1523,6 +1523,7 @@ void loop() {
     imu_loop();
     imu_cal_screen_update();   // the calibration steps on the display, while one is running
     poll_wifi_scan();   // collect background WiFi scan results without blocking
+    wifi_keepalive();   // rejoin WiFi if the connection is lost
 
     // Internal RAM once a minute, so logs show how close to the limit it runs
     static unsigned long last_mem_log = 0;

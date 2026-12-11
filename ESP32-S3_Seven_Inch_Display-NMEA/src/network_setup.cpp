@@ -4201,6 +4201,37 @@ void handle_save_needles() {
 }
 
 
+// ── Rejoining WiFi ───────────────────────────────────────────────────
+// Set once WiFi has connected at start-up. If it never did, the display is
+// running its setup hotspot, which this leaves alone.
+static bool s_wifi_sta_ok = false;
+
+// Called from loop(). If the connection drops (router restarted, out of
+// range) and the WiFi library doesn't get it back, ask again once a minute.
+// Otherwise the display could stay off the network until it was restarted.
+void wifi_keepalive() {
+    if (!s_wifi_sta_ok || WiFi.getMode() != WIFI_STA) return;
+    static bool down = false;
+    static uint32_t down_ms = 0, last_try = 0;
+    const uint32_t now = millis();
+    if (WiFi.status() == WL_CONNECTED) {
+        if (down) Serial.printf("[WiFi] Back after %u s, signal %d dBm, IP %s\n", (unsigned)((now - down_ms) / 1000),
+                                (int)WiFi.RSSI(), WiFi.localIP().toString().c_str());
+        down = false;
+        return;
+    }
+    if (!down) {
+        down = true;
+        down_ms = last_try = now;
+        Serial.println("[WiFi] Connection lost");
+        return;
+    }
+    if (now - last_try < 60000 || g_wifi_scan_running) return;    // a rejoin would end the scan
+    last_try = now;
+    Serial.println("[WiFi] Still not connected, trying again");
+    WiFi.reconnect();
+}
+
 void setup_network() {
     Serial.begin(115200);
     delay(100);
@@ -4236,6 +4267,7 @@ void setup_network() {
         }
     }
     if (WiFi.status() == WL_CONNECTED) {
+        s_wifi_sta_ok = true;
         // Disable power-save so the radio stays awake between loop() calls.
         WiFi.setSleep(false);
         Serial.printf("\nWiFi connected! Signal %d dBm (-50 good, -70 weak, -80 poor)\n", (int)WiFi.RSSI());

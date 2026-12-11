@@ -32,6 +32,8 @@ void setup_network();
 
 // Call from loop() to collect async WiFi scan results into the cache
 void poll_wifi_scan();
+// Rejoin WiFi if a working connection is lost (called from loop)
+void wifi_keepalive();
 
 // Returns the custom display label for a given screen/slot, or "" if not set.
 // Slot 0 = primary (Number / Dual-top / Quad-TL / GaugeNum-center)
