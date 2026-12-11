@@ -107,7 +107,6 @@ static lv_obj_t* a_move_ring[NUM_SCREENS]; // new alarm circle while moving the 
 static lv_obj_t* a_move_halo[NUM_SCREENS]; // ring round the flashing new anchor
 static lv_obj_t* a_anchor_icon[NUM_SCREENS];
 static lv_obj_t* a_move_icon[NUM_SCREENS]; // flashing new anchor
-static lv_obj_t* a_cross[NUM_SCREENS];     // shown until the anchor is set
 static lv_obj_t* a_boat[NUM_SCREENS];      // small canvas with the boat arrow
 static lv_color_t* a_boat_buf[NUM_SCREENS];
 static lv_obj_t* a_track_old[NUM_SCREENS]; // track: older part, dim
@@ -152,6 +151,9 @@ static lv_obj_t* a_radius_lbl[NUM_SCREENS];
 static lv_obj_t* a_drop_btn[NUM_SCREENS];
 static lv_obj_t* a_drop_lbl[NUM_SCREENS];
 static lv_timer_t* a_drop_timer[NUM_SCREENS];
+static lv_obj_t* a_clear_btn[NUM_SCREENS];  // clear the track
+static lv_obj_t* a_clear_lbl[NUM_SCREENS];
+static lv_timer_t* a_clear_timer[NUM_SCREENS];
 
 // D-pad centre button: home when idle, tick while the anchor is being moved
 static lv_obj_t* a_home_btn[NUM_SCREENS];
@@ -458,26 +460,54 @@ static void anchor_place(int n) {
     Serial.printf("[ANCHOR] s=%d moved to %.6f,%.6f\n", n, g_state[n].anchor_lat, g_state[n].anchor_lon);
 }
 
-// ── Drop Here feedback ───────────────────────────────────────────────────────
+// ── Drop Here / Anchor Set button ────────────────────────────────────────────
+// Blue "Drop Here" until the anchor is set, then green "Anchor Set" until it
+// is lifted (tap it again). Moving it is done with the arrows and tick.
 #define DROP_FEEDBACK_MS 1500
-static void drop_feedback_end(lv_timer_t* t) {
-    int n = (int)(intptr_t)t->user_data;
-    a_drop_timer[n] = NULL;
-    if (!a_drop_btn[n] || !a_drop_lbl[n]) return;
-    lv_obj_set_style_bg_color(a_drop_btn[n], lv_color_make(30, 80, 150), 0);
-    lv_label_set_text(a_drop_lbl[n], "Drop Here");
+static void update_drop_btn(int n) {
+    if (!a_drop_btn[n] || !a_drop_lbl[n] || a_drop_timer[n]) return;
+    bool set = !isnan(g_state[n].anchor_lat) && !isnan(g_state[n].anchor_lon);
+    lv_obj_set_style_bg_color(a_drop_btn[n], set ? lv_color_make(30, 140, 60) : lv_color_make(30, 80, 150), 0);
+    lv_label_set_text(a_drop_lbl[n], set ? "Anchor Set" : "Drop Here");
     lv_obj_center(a_drop_lbl[n]);
 }
 
-// Green "Anchor set", or red "No GPS", for DROP_FEEDBACK_MS
-static void drop_feedback(int n, bool ok) {
+static void drop_feedback_end(lv_timer_t* t) {
+    int n = (int)(intptr_t)t->user_data;
+    a_drop_timer[n] = NULL;
+    update_drop_btn(n);
+}
+
+// A short message on the button (red "No GPS")
+static void drop_message(int n, const char* text, lv_color_t col) {
     if (!a_drop_btn[n] || !a_drop_lbl[n]) return;
-    lv_obj_set_style_bg_color(a_drop_btn[n], ok ? lv_color_make(30, 140, 60) : lv_color_make(180, 30, 30), 0);
-    lv_label_set_text(a_drop_lbl[n], ok ? "Anchor set" : "No GPS");
+    lv_obj_set_style_bg_color(a_drop_btn[n], col, 0);
+    lv_label_set_text(a_drop_lbl[n], text);
     lv_obj_center(a_drop_lbl[n]);
     if (a_drop_timer[n]) lv_timer_del(a_drop_timer[n]);
     a_drop_timer[n] = lv_timer_create(drop_feedback_end, DROP_FEEDBACK_MS, (void*)(intptr_t)n);
     lv_timer_set_repeat_count(a_drop_timer[n], 1);
+}
+
+// ── Clear track ──────────────────────────────────────────────────────────────
+// Wipes the track line and the Max drift. Dropping or lifting the anchor does
+// the same; the track is only recorded while the anchor is set.
+static void track_clear(int n) {
+    g_state[n].track_head    = 0;
+    g_state[n].track_count   = 0;
+    g_state[n].last_track_ms = 0;
+    g_state[n].max_drift_m   = 0.0f;
+    Serial.printf("[ANCHOR] s=%d track cleared\n", n);
+}
+
+#define CLEAR_LBL_TEXT LV_SYMBOL_TRASH "  Track"
+static void clear_feedback_end(lv_timer_t* t) {
+    int n = (int)(intptr_t)t->user_data;
+    a_clear_timer[n] = NULL;
+    if (!a_clear_btn[n] || !a_clear_lbl[n]) return;
+    lv_obj_set_style_bg_color(a_clear_btn[n], lv_color_make(40, 50, 75), 0);
+    lv_label_set_text(a_clear_lbl[n], CLEAR_LBL_TEXT);
+    lv_obj_center(a_clear_lbl[n]);
 }
 
 // ── Create ────────────────────────────────────────────────────────────────────
@@ -553,22 +583,6 @@ void anchor_display_create(int n) {
     lv_obj_set_pos(a_ring[n], CX - ALARM_RING_R, MAP_CY - ALARM_RING_R);
     a_move_ring[n] = make_circle(a_map[n], ALARM_RING_R, 1, ANCHOR_COL_OLD);
     lv_obj_add_flag(a_move_ring[n], LV_OBJ_FLAG_HIDDEN);
-
-    // Crosshair until the anchor is set
-    a_cross[n] = lv_obj_create(a_map[n]);
-    lv_obj_remove_style_all(a_cross[n]);
-    lv_obj_set_size(a_cross[n], 25, 25);
-    lv_obj_set_pos(a_cross[n], CX - 12, MAP_CY - 12);
-    lv_obj_clear_flag(a_cross[n], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    for (int i = 0; i < 2; i++) {
-        lv_obj_t* bar = lv_obj_create(a_cross[n]);
-        lv_obj_remove_style_all(bar);
-        lv_obj_set_size(bar, i ? 1 : 25, i ? 25 : 1);
-        lv_obj_set_pos(bar, i ? 12 : 0, i ? 0 : 12);
-        lv_obj_set_style_bg_color(bar, lv_color_make(100, 100, 100), 0);
-        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-        lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-    }
 
     // Anchor, and the flashing new spot (with its halo) while moving
     a_anchor_icon[n] = make_anchor_icon(a_map[n], ANCHOR_COL);
@@ -667,8 +681,9 @@ void anchor_display_create(int n) {
                         // No anchor yet: set it at the boat straight away
                         st.anchor_lat = st.last_own_lat;
                         st.anchor_lon = st.last_own_lon;
-                        st.max_drift_m = 0.0f;
+                        track_clear(s);
                         anchor_save(s);
+                        update_drop_btn(s);
                         return;
                     }
                     st.move_lat = st.last_own_lat;
@@ -692,6 +707,37 @@ void anchor_display_create(int n) {
                 update_home_btn(s);
             }, LV_EVENT_CLICKED, NULL);
         }
+    }
+
+    // ── Clear track button (bottom-left of map area, the D-pad is bottom-right)
+    {
+        lv_obj_t* btn = lv_obj_create(a_bg[n]);
+        lv_obj_remove_style_all(btn);
+        lv_obj_set_size(btn, 104, 44);
+        lv_obj_set_pos(btn, 6, MAP_H - 4 - 44);
+        lv_obj_set_style_bg_color(btn, lv_color_make(40, 50, 75), 0);
+        lv_obj_set_style_bg_opa(btn, LV_OPA_70, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_make(80, 100, 150), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(btn, 8, 0);
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t* lbl = lv_label_create(btn);   // default font: has the bin symbol
+        lv_label_set_text(lbl, CLEAR_LBL_TEXT);
+        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+        lv_obj_center(lbl);
+        a_clear_btn[n] = btn;
+        a_clear_lbl[n] = lbl;
+        lv_obj_set_user_data(btn, (void*)(intptr_t)n);
+        lv_obj_add_event_cb(btn, [](lv_event_t* e) {
+            int s = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
+            track_clear(s);
+            // Green "Cleared" for a moment so the press is seen
+            lv_obj_set_style_bg_color(a_clear_btn[s], lv_color_make(30, 140, 60), 0);
+            lv_label_set_text(a_clear_lbl[s], LV_SYMBOL_OK "  Cleared");
+            lv_obj_center(a_clear_lbl[s]);
+            if (a_clear_timer[s]) lv_timer_del(a_clear_timer[s]);
+            a_clear_timer[s] = lv_timer_create(clear_feedback_end, DROP_FEEDBACK_MS, (void*)(intptr_t)s);
+            lv_timer_set_repeat_count(a_clear_timer[s], 1);
+        }, LV_EVENT_CLICKED, NULL);
     }
 
     // ── Status band (bottom STATUS_H px) ─────────────────────────────────────
@@ -759,7 +805,7 @@ void anchor_display_create(int n) {
     a_drop_btn[n] = btn_drop;
     lv_obj_t* lbl_drop = lv_label_create(btn_drop);
     a_drop_lbl[n] = lbl_drop;
-    lv_label_set_text(lbl_drop, "Drop Here");
+    update_drop_btn(n);
     lv_obj_set_style_text_color(lbl_drop, lv_color_white(), 0);
     lv_obj_set_style_text_font(lbl_drop, &inter_16, 0);
     lv_obj_center(lbl_drop);
@@ -806,27 +852,34 @@ void anchor_display_create(int n) {
         }
     }, LV_EVENT_CLICKED, NULL);
 
-    // [Drop Here]
+    // [Drop Here] tap: set the anchor at the boat.
+    // [Anchor Set] tap: lift it (anchor cleared, alarm off, track cleared).
     lv_obj_set_user_data(btn_drop, (void*)(intptr_t)n);
     lv_obj_add_event_cb(btn_drop, [](lv_event_t* e) {
+        if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
         int s = (int)(intptr_t)lv_obj_get_user_data(lv_event_get_target(e));
-        if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-            float lat = g_state[s].last_own_lat;
-            float lon = g_state[s].last_own_lon;
-            if (!isnan(lat) && !isnan(lon)) {
-                g_state[s].move_lat    = NAN;     // Drop Here replaces any move
-                g_state[s].move_lon    = NAN;
-                update_home_btn(s);
-                g_state[s].anchor_lat  = lat;
-                g_state[s].anchor_lon  = lon;
-                g_state[s].max_drift_m = 0.0f;
-                anchor_save(s);
-                drop_feedback(s, true);
-                Serial.printf("[ANCHOR] s=%d dropped at %.6f,%.6f\n", s, lat, lon);
-            } else {
-                drop_feedback(s, false);
-            }
+        AnchorState& st = g_state[s];
+        if (a_drop_timer[s]) { lv_timer_del(a_drop_timer[s]); a_drop_timer[s] = NULL; }
+        if (!isnan(st.anchor_lat) && !isnan(st.anchor_lon)) {
+            st.anchor_lat = st.anchor_lon = NAN;
+            st.move_lat = st.move_lon = NAN;
+            st.alarm_armed = false;
+            track_clear(s);
+            anchor_save(s);
+            update_alarm_lbl(s);
+            update_home_btn(s);
+            update_drop_btn(s);
+            Serial.printf("[ANCHOR] s=%d anchor lifted\n", s);
+            return;
         }
+        float lat = st.last_own_lat, lon = st.last_own_lon;
+        if (isnan(lat) || isnan(lon)) { drop_message(s, "No GPS", lv_color_make(180, 30, 30)); return; }
+        st.anchor_lat = lat;
+        st.anchor_lon = lon;
+        track_clear(s);                   // new anchoring, new track
+        anchor_save(s);
+        update_drop_btn(s);
+        Serial.printf("[ANCHOR] s=%d dropped at %.6f,%.6f\n", s, lat, lon);
     }, LV_EVENT_CLICKED, NULL);
 
     // [ALARM ON/OFF]
@@ -1030,7 +1083,8 @@ void anchor_display_update(int n, float own_lat, float own_lon,
     // Accumulate track point
     uint32_t now = millis();
     bool has_gps = (!isnan(own_lat) && !isnan(own_lon));
-    if (has_gps && (now - g_state[n].last_track_ms >= TRACK_INTERVAL_MS)) {
+    bool anchored = !isnan(g_state[n].anchor_lat) && !isnan(g_state[n].anchor_lon);
+    if (has_gps && anchored && (now - g_state[n].last_track_ms >= TRACK_INTERVAL_MS)) {
         if (g_state[n].track_lat && g_state[n].track_lon) {
             g_state[n].track_lat[g_state[n].track_head] = own_lat;
             g_state[n].track_lon[g_state[n].track_head] = own_lon;
@@ -1107,19 +1161,13 @@ void anchor_display_update(int n, float own_lat, float own_lon,
         }
     }
 
-    // Anchor: none (crosshair), normal, or dimmed while moving
+    // Anchor: not set yet (dim, on the boat), set, or dimmed while moving
     bool moving = has_anchor && anchor_moving(n);
     int mode = !has_anchor ? 0 : (moving ? 2 : 1);
     if (mode != v.anchor_mode) {
         v.anchor_mode = mode;
-        if (mode == 0) {
-            lv_obj_add_flag(a_anchor_icon[n], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_clear_flag(a_cross[n], LV_OBJ_FLAG_HIDDEN);
-        } else {
-            anchor_icon_color(a_anchor_icon[n], mode == 2 ? ANCHOR_COL_OLD : ANCHOR_COL);
-            lv_obj_clear_flag(a_anchor_icon[n], LV_OBJ_FLAG_HIDDEN);
-            lv_obj_add_flag(a_cross[n], LV_OBJ_FLAG_HIDDEN);
-        }
+        // Not set: the view is centred on the boat, so the anchor sits on it
+        anchor_icon_color(a_anchor_icon[n], mode == 1 ? ANCHOR_COL : ANCHOR_COL_OLD);
     }
 
     // New spot while moving: its circle, and the anchor flashing with a halo
@@ -1216,7 +1264,7 @@ void anchor_display_destroy(int n) {
     if (a_bg[n]) { lv_obj_del(a_bg[n]); a_bg[n] = NULL; }
     // (a_track_pts and a_boat_buf are kept for the next create)
     a_map[n] = a_ring[n] = a_move_ring[n] = a_move_halo[n] = NULL;
-    a_anchor_icon[n] = a_move_icon[n] = a_cross[n] = a_boat[n] = NULL;
+    a_anchor_icon[n] = a_move_icon[n] = a_boat[n] = NULL;
     a_track_old[n] = a_track_new[n] = NULL;
     a_status_lbl[n] = NULL;
     a_alarm_lbl[n]  = NULL;
@@ -1226,6 +1274,9 @@ void anchor_display_destroy(int n) {
     if (a_drop_timer[n]) { lv_timer_del(a_drop_timer[n]); a_drop_timer[n] = NULL; }
     a_drop_btn[n]   = NULL;
     a_drop_lbl[n]   = NULL;
+    if (a_clear_timer[n]) { lv_timer_del(a_clear_timer[n]); a_clear_timer[n] = NULL; }
+    a_clear_btn[n]  = NULL;
+    a_clear_lbl[n]  = NULL;
     a_depth_lbl[n]  = NULL;
     a_depth_lbl_used[n] = false;
     // Track PSRAM buffers are intentionally kept across destroy/create
