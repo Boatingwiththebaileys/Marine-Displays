@@ -5,7 +5,12 @@
 //   - Alarm circle inset at ALARM_RING_R px from centre (= 85% of half-screen)
 //   - Anchor icon at centre (always)
 //   - Boat arrow plotted relative to anchor using current GPS
-//   - Track dots (PSRAM ring buffer, one per 5 s)
+//   - Track (PSRAM ring buffer, one point per 5 s) drawn as two lines
+//
+// The map is built from LVGL objects (circle, anchor, boat, track lines)
+// that are only changed when what they show changes, so LVGL redraws just
+// those areas. (It used to redraw a full 480x390 canvas, 366 KB of PSRAM,
+// every 100 ms and send the whole area to the panel each time.)
 //   - Tap anywhere on map → set anchor lat/lon at tapped position
 //   - [Drop Here] button → set anchor at current boat position
 //   - [−] / [+] buttons → adjust alarm radius in 5 m steps
@@ -21,6 +26,7 @@
 #include "nmea2000_config.h"
 #include "ui_Settings.h"
 #include <math.h>
+#include <limits.h>
 #include <Preferences.h>
 #include <Arduino.h>
 
@@ -96,8 +102,40 @@
 
 // ── Per-screen LVGL objects ───────────────────────────────────────────────────
 static lv_obj_t* a_bg[NUM_SCREENS];        // full-screen bg
-static lv_obj_t* a_canvas[NUM_SCREENS];    // drawing canvas
-static lv_color_t* a_cbuf[NUM_SCREENS];    // PSRAM canvas buffer
+static lv_obj_t* a_map[NUM_SCREENS];       // map area (objects below are its children)
+static lv_obj_t* a_ring[NUM_SCREENS];      // alarm circle
+static lv_obj_t* a_move_ring[NUM_SCREENS]; // new alarm circle while moving the anchor
+static lv_obj_t* a_move_halo[NUM_SCREENS]; // ring round the flashing new anchor
+static lv_obj_t* a_anchor_icon[NUM_SCREENS];
+static lv_obj_t* a_move_icon[NUM_SCREENS]; // flashing new anchor
+static lv_obj_t* a_cross[NUM_SCREENS];     // shown until the anchor is set
+static lv_obj_t* a_boat[NUM_SCREENS];      // small canvas with the boat arrow
+static lv_color_t* a_boat_buf[NUM_SCREENS];
+static lv_obj_t* a_track_old[NUM_SCREENS]; // track: older part, dim
+static lv_obj_t* a_track_new[NUM_SCREENS]; // track: last TRACK_NEW_MS, bright
+static lv_point_t* a_track_pts[NUM_SCREENS];   // PSRAM, TRACK_SHOW_MAX points
+
+// What the map shows now, so objects are only changed when it changes
+struct AnchorView {
+    float    ref_lat, ref_lon, radius;   // view the track points were made for
+    uint16_t track_head, track_count;
+    int      boat_x, boat_y, boat_cog;   // boat_cog in 5 degree steps, -1 = hidden
+    int      move_x, move_y;             // INT_MIN = not moving
+    int      flash;                      // -1 = not flashing
+    int      armed;                      // ring colour shown
+    int      anchor_mode;                // 0 none, 1 anchor, 2 anchor dimmed (moving)
+    char     status[80];
+    char     depth[32];
+};
+static AnchorView a_view[NUM_SCREENS];
+
+// Track drawing: at most this many points (older points are thinned out);
+// the last TRACK_NEW_MS of it is drawn brighter
+#define TRACK_SHOW_MAX   300
+#define TRACK_NEW_MS     600000UL
+#define TRACK_COL_LINE_OLD lv_color_make( 40, 110,  65)
+#define TRACK_COL_LINE_NEW lv_color_make(100, 210, 120)
+#define BOAT_SZ          32
 
 // Status-band label (distance, bearing, max-drift, radius)
 static lv_obj_t* a_status_lbl[NUM_SCREENS];
@@ -168,26 +206,55 @@ static lv_obj_t* g_alarm_banner = NULL;
 static lv_obj_t* g_alarm_banner_lbl = NULL;
 static bool g_alarm_banner_logged = false;
 
-// The same anchor as on the map, made of LVGL parts (for the alarm banner)
-static lv_point_t g_bn_stock[2], g_bn_shank[2];
-static void make_anchor_icon(lv_obj_t* parent, int x, int y, int S, lv_color_t c) {
+// ── Anchor icon (map and alarm banner), made of LVGL parts ──────────────────
+// About 2*ANCHOR_ICON_S tall: ring, stock (crossbar), shank, curved arms and
+// fluke tips. The parts are children of one small object, so the icon is
+// moved or recoloured as a whole.
+#define ANCHOR_ICON_S 18
+#define ICON_W (2 * ANCHOR_ICON_S + 12)
+#define ICON_H (2 * ANCHOR_ICON_S + 8)
+static lv_point_t g_icon_stock[2], g_icon_shank[2], g_icon_fluke[2][2];
+static bool g_icon_pts_ready = false;
+
+static void icon_points_init() {
+    if (g_icon_pts_ready) return;
+    const int S = ANCHOR_ICON_S, cx = ICON_W / 2, cy = ICON_H / 2;
+    const int R = S * 8 / 10, acy = cy + S - 1 - R;
+    g_icon_stock[0] = { (lv_coord_t)(cx - S * 55 / 100), (lv_coord_t)(cy - S + 13) };
+    g_icon_stock[1] = { (lv_coord_t)(cx + S * 55 / 100), (lv_coord_t)(cy - S + 13) };
+    g_icon_shank[0] = { (lv_coord_t)cx, (lv_coord_t)(cy - S + 9) };
+    g_icon_shank[1] = { (lv_coord_t)cx, (lv_coord_t)(cy + S - 1) };
+    for (int i = 0; i < 2; i++) {
+        int side = i ? 1 : -1;
+        float a = (side > 0 ? 20 : 160) * (float)DEG_TO_RAD;
+        int ex = cx + (int)lroundf(R * cosf(a)), ey = acy + (int)lroundf(R * sinf(a));
+        g_icon_fluke[i][0] = { (lv_coord_t)ex, (lv_coord_t)ey };
+        g_icon_fluke[i][1] = { (lv_coord_t)(ex + side * 5), (lv_coord_t)(ey - 6) };
+    }
+    g_icon_pts_ready = true;
+}
+
+static lv_obj_t* make_anchor_icon(lv_obj_t* parent, lv_color_t c) {
+    icon_points_init();
+    const int S = ANCHOR_ICON_S, cx = ICON_W / 2, cy = ICON_H / 2;
+    const int R = S * 8 / 10, acy = cy + S - 1 - R;
+    lv_obj_t* box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, ICON_W, ICON_H);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     // Ring
-    lv_obj_t* ring = lv_obj_create(parent);
+    lv_obj_t* ring = lv_obj_create(box);
     lv_obj_remove_style_all(ring);
     lv_obj_set_size(ring, 10, 10);
-    lv_obj_set_pos(ring, x - 5, y - S - 1);
+    lv_obj_set_pos(ring, cx - 5, cy - S - 1);
     lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_color(ring, c, 0);
     lv_obj_set_style_border_width(ring, 2, 0);
     lv_obj_clear_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    // Stock and shank
-    g_bn_stock[0] = { (lv_coord_t)(x - S * 55 / 100), (lv_coord_t)(y - S + 13) };
-    g_bn_stock[1] = { (lv_coord_t)(x + S * 55 / 100), (lv_coord_t)(y - S + 13) };
-    g_bn_shank[0] = { (lv_coord_t)x, (lv_coord_t)(y - S + 9) };
-    g_bn_shank[1] = { (lv_coord_t)x, (lv_coord_t)(y + S - 1) };
-    lv_point_t* pts[2] = { g_bn_stock, g_bn_shank };
-    for (int i = 0; i < 2; i++) {
-        lv_obj_t* ln = lv_line_create(parent);
+    // Stock, shank and fluke tips
+    lv_point_t* pts[4] = { g_icon_stock, g_icon_shank, g_icon_fluke[0], g_icon_fluke[1] };
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t* ln = lv_line_create(box);
         lv_line_set_points(ln, pts[i], 2);
         lv_obj_set_style_line_color(ln, c, 0);
         lv_obj_set_style_line_width(ln, 3, 0);
@@ -195,17 +262,39 @@ static void make_anchor_icon(lv_obj_t* parent, int x, int y, int S, lv_color_t c
         lv_obj_set_pos(ln, 0, 0);
     }
     // Arms
-    int R = S * 8 / 10;
-    lv_obj_t* arc = lv_arc_create(parent);
+    lv_obj_t* arc = lv_arc_create(box);
     lv_obj_remove_style_all(arc);
     lv_obj_set_size(arc, 2 * R + 3, 2 * R + 3);
-    lv_obj_set_pos(arc, x - R - 1, y + S - 1 - 2 * R - 1);
+    lv_obj_set_pos(arc, cx - R - 1, acy - R - 1);
     lv_arc_set_bg_angles(arc, 20, 160);
     lv_obj_set_style_arc_color(arc, c, LV_PART_MAIN);
     lv_obj_set_style_arc_width(arc, 3, LV_PART_MAIN);
     lv_obj_set_style_arc_rounded(arc, true, LV_PART_MAIN);
     lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_INDICATOR);
     lv_obj_clear_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+    return box;
+}
+
+static void anchor_icon_color(lv_obj_t* box, lv_color_t c) {
+    uint32_t cnt = lv_obj_get_child_cnt(box);
+    for (uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t* ch = lv_obj_get_child(box, i);
+        if (lv_obj_check_type(ch, &lv_line_class))     lv_obj_set_style_line_color(ch, c, 0);
+        else if (lv_obj_check_type(ch, &lv_arc_class)) lv_obj_set_style_arc_color(ch, c, LV_PART_MAIN);
+        else                                           lv_obj_set_style_border_color(ch, c, 0);
+    }
+}
+
+// Plain circle outline (alarm circles, halo)
+static lv_obj_t* make_circle(lv_obj_t* parent, int r, int width, lv_color_t c) {
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, 2 * r, 2 * r);
+    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_color(o, c, 0);
+    lv_obj_set_style_border_width(o, width, 0);
+    lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return o;
 }
 
 // ── Haversine distance (metres) ──────────────────────────────────────────────
@@ -253,105 +342,40 @@ static lv_obj_t* get_bg_img_obj(int s) {
     }
 }
 
-// ── Canvas helpers ───────────────────────────────────────────────────────────
-static void canvas_px(lv_obj_t* cv, int x, int y, lv_color_t c) {
-    if (x >= 0 && x < SCR_W && y >= 0 && y < MAP_H)
-        lv_canvas_set_px_color(cv, x, y, c);
-}
-
-static void canvas_circle(lv_obj_t* cv, int cx, int cy, int r, lv_color_t c, int thickness) {
-    for (int t = 0; t < thickness; t++) {
-        int rr = r - t;
-        if (rr <= 0) break;
-        for (int i = 0; i < 720; i++) {
-            float a = (i * 3.14159f * 2.0f) / 720.0f;
-            canvas_px(cv, cx + (int)(rr * cosf(a)), cy + (int)(rr * sinf(a)), c);
+// ── Boat arrow (small canvas, redrawn only when the course changes) ─────────
+static void boat_draw(lv_obj_t* cv, float cog_deg) {
+    lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_TRANSP);
+    const float c = BOAT_SZ / 2.0f;
+    float fa = (cog_deg - 90.0f) * (float)DEG_TO_RAD, perp = fa + (float)M_PI_2;
+    // Tip 13 px forward; base 8 px back, 7 px each side
+    float x0 = c + 13.0f * cosf(fa), y0 = c + 13.0f * sinf(fa);
+    float bx = c - 8.0f * cosf(fa),  by = c - 8.0f * sinf(fa);
+    float x1 = bx + 7.0f * cosf(perp), y1 = by + 7.0f * sinf(perp);
+    float x2 = bx - 7.0f * cosf(perp), y2 = by - 7.0f * sinf(perp);
+    for (int py = 0; py < BOAT_SZ; py++) {
+        for (int px = 0; px < BOAT_SZ; px++) {
+            float X = px + 0.5f, Y = py + 0.5f;
+            float d0 = (x1 - x0) * (Y - y0) - (y1 - y0) * (X - x0);
+            float d1 = (x2 - x1) * (Y - y1) - (y2 - y1) * (X - x1);
+            float d2 = (x0 - x2) * (Y - y2) - (y0 - y2) * (X - x2);
+            bool neg = d0 < 0 || d1 < 0 || d2 < 0, pos = d0 > 0 || d1 > 0 || d2 > 0;
+            if (!(neg && pos)) {
+                lv_canvas_set_px_color(cv, px, py, BOAT_COL);
+                lv_canvas_set_px_opa(cv, px, py, LV_OPA_COVER);
+            }
         }
     }
 }
 
-// Draw a small filled square dot
-static void canvas_dot(lv_obj_t* cv, int x, int y, int sz, lv_color_t c) {
-    for (int dy = -sz; dy <= sz; dy++)
-        for (int dx = -sz; dx <= sz; dx++)
-            canvas_px(cv, x + dx, y + dy, c);
-}
-
-// Fill a triangle defined by three vertices
-static void canvas_triangle(lv_obj_t* cv, int x0, int y0, int x1, int y1, int x2, int y2, lv_color_t c) {
-    int minx = x0; if (x1 < minx) minx = x1; if (x2 < minx) minx = x2;
-    int maxx = x0; if (x1 > maxx) maxx = x1; if (x2 > maxx) maxx = x2;
-    int miny = y0; if (y1 < miny) miny = y1; if (y2 < miny) miny = y2;
-    int maxy = y0; if (y1 > maxy) maxy = y1; if (y2 > maxy) maxy = y2;
-    for (int py = miny; py <= maxy; py++) {
-        for (int px = minx; px <= maxx; px++) {
-            int d0 = (x1-x0)*(py-y0) - (y1-y0)*(px-x0);
-            int d1 = (x2-x1)*(py-y1) - (y2-y1)*(px-x1);
-            int d2 = (x0-x2)*(py-y2) - (y0-y2)*(px-x2);
-            bool has_neg = (d0 < 0) || (d1 < 0) || (d2 < 0);
-            bool has_pos = (d0 > 0) || (d1 > 0) || (d2 > 0);
-            if (!(has_neg && has_pos)) canvas_px(cv, px, py, c);
-        }
-    }
-}
-
-// Draw a filled triangle (boat): tip points in direction of cog_deg (0=up=north)
-static void canvas_arrow(lv_obj_t* cv, int cx, int cy, float cog_deg, lv_color_t c) {
-    float fa   = (cog_deg - 90.0f) * (float)DEG_TO_RAD;
-    float perp = fa + (float)M_PI_2;
-    // Tip: 13px forward
-    int tx = cx + (int)(13.0f * cosf(fa));
-    int ty = cy + (int)(13.0f * sinf(fa));
-    // Base centre: 8px back; base half-width: 7px
-    float bx = cx - 8.0f * cosf(fa);
-    float by = cy - 8.0f * sinf(fa);
-    int lx = (int)(bx + 7.0f * cosf(perp)),  ly = (int)(by + 7.0f * sinf(perp));
-    int rx = (int)(bx - 7.0f * cosf(perp)),  ry = (int)(by - 7.0f * sinf(perp));
-    canvas_triangle(cv, tx, ty, lx, ly, rx, ry, c);
-}
-
-// Filled disc
-static void canvas_disc(lv_obj_t* cv, int cx, int cy, int r, lv_color_t c) {
-    for (int dy = -r; dy <= r; dy++)
-        for (int dx = -r; dx <= r; dx++)
-            if (dx * dx + dy * dy <= r * r + r) canvas_px(cv, cx + dx, cy + dy, c);
-}
-
-// Line drawn with a round pen of radius r (r=1 gives a 3 px line)
-static void canvas_thick_line(lv_obj_t* cv, float x0, float y0, float x1, float y1, int r, lv_color_t c) {
-    float dx = x1 - x0, dy = y1 - y0;
-    int steps = (int)(fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy));
-    if (steps < 1) steps = 1;
-    for (int i = 0; i <= steps; i++)
-        canvas_disc(cv, (int)lroundf(x0 + dx * i / steps), (int)lroundf(y0 + dy * i / steps), r, c);
-}
-
-// Anchor icon centred on (cx, cy), about 2*ANCHOR_ICON_S tall: ring, stock
-// (crossbar), shank, curved arms and fluke tips
-#define ANCHOR_ICON_S 18
-static void canvas_anchor(lv_obj_t* cv, int cx, int cy, lv_color_t c) {
-    const float S = ANCHOR_ICON_S;
-    // Ring at the top
-    canvas_circle(cv, cx, (int)(cy - S + 4), 5, c, 2);
-    // Stock (crossbar) and shank
-    canvas_thick_line(cv, cx - 0.55f * S, cy - S + 13, cx + 0.55f * S, cy - S + 13, 1, c);
-    canvas_thick_line(cv, cx, cy - S + 9, cx, cy + S - 1, 1, c);
-    // Arms: an arc through the bottom of the shank
-    const float R = 0.8f * S;
-    const float acx = cx, acy = cy + S - 1 - R;
-    float px = 0, py = 0;
-    for (int deg = 20; deg <= 160; deg += 4) {
-        float a = deg * (float)DEG_TO_RAD;
-        float x = acx + R * cosf(a), y = acy + R * sinf(a);
-        if (deg > 20) canvas_thick_line(cv, px, py, x, y, 1, c);
-        px = x; py = y;
-    }
-    // Fluke tips: small arrowheads at both ends of the arms, pointing up and out
-    for (int side = -1; side <= 1; side += 2) {
-        float a = (side > 0 ? 20 : 160) * (float)DEG_TO_RAD;
-        int ex = (int)(acx + R * cosf(a)), ey = (int)(acy + R * sinf(a));
-        canvas_triangle(cv, ex + side * 4, ey - 7, ex - side * 4, ey + 1, ex + side * 5, ey + 2, c);
-    }
+// Metres north/east of the view centre to map pixels
+static void to_px(float lat, float lon, float ref_lat, float ref_lon, float px_per_m, int* x, int* y) {
+    float north = (lat - ref_lat) * 111111.0f;
+    float east  = (lon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
+    float fx = CX + east * px_per_m, fy = MAP_CY - north * px_per_m;
+    // Keep within lv_coord_t; anything this far out is off the map anyway
+    if (fx < -2000) fx = -2000; if (fx > 2500) fx = 2500;
+    if (fy < -2000) fy = -2000; if (fy > 2500) fy = 2500;
+    *x = (int)lroundf(fx); *y = (int)lroundf(fy);
 }
 
 // ── Save/load anchor state to NVS ────────────────────────────────────────────
@@ -499,19 +523,80 @@ void anchor_display_create(int n) {
     lv_obj_clear_flag(a_bg[n], LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(a_bg[n], LV_OBJ_FLAG_FLOATING | LV_OBJ_FLAG_GESTURE_BUBBLE);
 
-    // ── Canvas for map area ───────────────────────────────────────────────────
-    size_t buf_sz = (size_t)SCR_W * MAP_H * sizeof(lv_color_t);
-    a_cbuf[n] = (lv_color_t*)heap_caps_malloc(buf_sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!a_cbuf[n]) {
-        Serial.printf("[ANCHOR] canvas PSRAM alloc failed s=%d\n", n);
-        return;
+    // ── Map area: circle, track, anchor and boat as objects ─────────────────
+    a_map[n] = lv_obj_create(a_bg[n]);
+    lv_obj_remove_style_all(a_map[n]);
+    lv_obj_set_size(a_map[n], SCR_W, MAP_H);
+    lv_obj_set_pos(a_map[n], 0, 0);
+    lv_obj_set_style_bg_color(a_map[n], lv_color_make(8, 12, 20), 0);
+    lv_obj_set_style_bg_opa(a_map[n], LV_OPA_COVER, 0);
+    lv_obj_clear_flag(a_map[n], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(a_map[n], LV_OBJ_FLAG_GESTURE_BUBBLE);   // swipes pass through
+
+    // Track lines (under everything else)
+    if (!a_track_pts[n])
+        a_track_pts[n] = (lv_point_t*)heap_caps_malloc(TRACK_SHOW_MAX * sizeof(lv_point_t),
+                                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    lv_obj_t** tl[2] = { &a_track_old[n], &a_track_new[n] };
+    for (int i = 0; i < 2; i++) {
+        *tl[i] = lv_line_create(a_map[n]);
+        lv_obj_set_size(*tl[i], SCR_W, MAP_H);
+        lv_obj_set_pos(*tl[i], 0, 0);
+        lv_obj_set_style_line_width(*tl[i], 2, 0);
+        lv_obj_set_style_line_rounded(*tl[i], true, 0);
+        lv_obj_set_style_line_color(*tl[i], i ? TRACK_COL_LINE_NEW : TRACK_COL_LINE_OLD, 0);
+        lv_obj_add_flag(*tl[i], LV_OBJ_FLAG_HIDDEN);
     }
-    a_canvas[n] = lv_canvas_create(a_bg[n]);
-    lv_canvas_set_buffer(a_canvas[n], a_cbuf[n], SCR_W, MAP_H, LV_IMG_CF_TRUE_COLOR);
-    lv_obj_set_pos(a_canvas[n], 0, 0);
-    lv_canvas_fill_bg(a_canvas[n], lv_color_black(), LV_OPA_COVER);
-    // Canvas is NOT clickable — swipe gestures pass through to parent screen
-    lv_obj_add_flag(a_canvas[n], LV_OBJ_FLAG_GESTURE_BUBBLE);
+
+    // Alarm circle, and the new one while moving the anchor
+    a_ring[n] = make_circle(a_map[n], ALARM_RING_R, 2,
+                            g_state[n].alarm_armed ? ALARM_COL_ARMED : ALARM_COL_DISARMED);
+    lv_obj_set_pos(a_ring[n], CX - ALARM_RING_R, MAP_CY - ALARM_RING_R);
+    a_move_ring[n] = make_circle(a_map[n], ALARM_RING_R, 1, ANCHOR_COL_OLD);
+    lv_obj_add_flag(a_move_ring[n], LV_OBJ_FLAG_HIDDEN);
+
+    // Crosshair until the anchor is set
+    a_cross[n] = lv_obj_create(a_map[n]);
+    lv_obj_remove_style_all(a_cross[n]);
+    lv_obj_set_size(a_cross[n], 25, 25);
+    lv_obj_set_pos(a_cross[n], CX - 12, MAP_CY - 12);
+    lv_obj_clear_flag(a_cross[n], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t* bar = lv_obj_create(a_cross[n]);
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, i ? 1 : 25, i ? 25 : 1);
+        lv_obj_set_pos(bar, i ? 12 : 0, i ? 0 : 12);
+        lv_obj_set_style_bg_color(bar, lv_color_make(100, 100, 100), 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    }
+
+    // Anchor, and the flashing new spot (with its halo) while moving
+    a_anchor_icon[n] = make_anchor_icon(a_map[n], ANCHOR_COL);
+    lv_obj_set_pos(a_anchor_icon[n], CX - ICON_W / 2, MAP_CY - ICON_H / 2);
+    a_move_halo[n] = make_circle(a_map[n], 26, 2, ANCHOR_COL);
+    lv_obj_add_flag(a_move_halo[n], LV_OBJ_FLAG_HIDDEN);
+    a_move_icon[n] = make_anchor_icon(a_map[n], ANCHOR_COL);
+    lv_obj_add_flag(a_move_icon[n], LV_OBJ_FLAG_HIDDEN);
+
+    // Boat
+    if (!a_boat_buf[n])
+        a_boat_buf[n] = (lv_color_t*)heap_caps_malloc(LV_CANVAS_BUF_SIZE_TRUE_COLOR_ALPHA(BOAT_SZ, BOAT_SZ),
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (a_boat_buf[n]) {
+        a_boat[n] = lv_canvas_create(a_map[n]);
+        lv_canvas_set_buffer(a_boat[n], a_boat_buf[n], BOAT_SZ, BOAT_SZ, LV_IMG_CF_TRUE_COLOR_ALPHA);
+        lv_obj_add_flag(a_boat[n], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Nothing shown yet: the first update sets everything
+    memset(&a_view[n], 0, sizeof(a_view[n]));
+    a_view[n].ref_lat = NAN;
+    a_view[n].boat_cog = -1;
+    a_view[n].move_x = INT_MIN;
+    a_view[n].flash = -1;
+    a_view[n].armed = g_state[n].alarm_armed;
+    a_view[n].anchor_mode = -1;
 
     // ── Status label — top of map area, drawn over canvas ────────────────────
     a_status_lbl[n] = lv_label_create(a_bg[n]);
@@ -907,7 +992,8 @@ void anchor_alarm_banner_update() {
         lv_obj_set_style_border_color(g_alarm_banner, lv_color_white(), 0);
         lv_obj_set_style_border_width(g_alarm_banner, 2, 0);
         lv_obj_clear_flag(g_alarm_banner, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-        make_anchor_icon(g_alarm_banner, 34, 32, 18, lv_color_white());
+        lv_obj_t* icon = make_anchor_icon(g_alarm_banner, lv_color_white());
+        lv_obj_set_pos(icon, 34 - ICON_W / 2, 32 - ICON_H / 2);
         g_alarm_banner_lbl = lv_label_create(g_alarm_banner);
         lv_obj_set_style_text_color(g_alarm_banner_lbl, lv_color_white(), 0);
         lv_obj_set_style_text_font(g_alarm_banner_lbl, &inter_24, 0);
@@ -932,7 +1018,7 @@ void anchor_alarm_banner_update() {
 // ── Update (called every loop tick) ─────────────────────────────────────────
 void anchor_display_update(int n, float own_lat, float own_lon,
                            float cog_deg, float sog_ms, float depth_m) {
-    if (!a_created[n] || !a_canvas[n]) return;
+    if (!a_created[n] || !a_map[n]) return;
 
     // Use the position with bad fixes left out; none if the GPS is lost
     own_lat = g_gps_ok ? g_pos_lat : NAN;
@@ -968,83 +1054,123 @@ void anchor_display_update(int n, float own_lat, float own_lon,
 
     }
 
-    // ── Redraw canvas ────────────────────────────────────────────────────────
-    lv_canvas_fill_bg(a_canvas[n], lv_color_make(8, 12, 20), LV_OPA_COVER);
+    // ── Map: change only what has changed ──────────────────────────────────────
+    AnchorView& v = a_view[n];
+    AnchorState& st = g_state[n];
+    float px_per_m = (float)ALARM_RING_R / st.radius_m;   // ALARM_RING_R px = radius
 
-    // Scale: ALARM_RING_R pixels = radius_m metres
-    float px_per_m = (float)ALARM_RING_R / g_state[n].radius_m;
+    // View centre: the anchor if set, else the boat
+    float ref_lat = has_anchor ? st.anchor_lat : (has_gps ? own_lat : NAN);
+    float ref_lon = has_anchor ? st.anchor_lon : (has_gps ? own_lon : NAN);
+    bool have_view = !isnan(ref_lat);
 
-    // Reference point for drawing (anchor if set, else boat)
-    float ref_lat = has_anchor ? g_state[n].anchor_lat : (has_gps ? own_lat : 0.0f);
-    float ref_lon = has_anchor ? g_state[n].anchor_lon : (has_gps ? own_lon : 0.0f);
+    // Alarm circle colour
+    if (v.armed != (int)st.alarm_armed) {
+        v.armed = st.alarm_armed;
+        lv_obj_set_style_border_color(a_ring[n], st.alarm_armed ? ALARM_COL_ARMED : ALARM_COL_DISARMED, 0);
+    }
 
-    // ── Draw track dots ───────────────────────────────────────────────────────
-    if (g_state[n].track_lat && g_state[n].track_count > 0) {
-        uint16_t cnt = g_state[n].track_count;
-        uint16_t head = g_state[n].track_head;
-        for (uint16_t i = 0; i < cnt; i++) {
-            // Oldest first (i=0 oldest when cnt==TRACK_MAX)
-            uint16_t idx = (head + TRACK_MAX - cnt + i) % TRACK_MAX;
-            float tlat = g_state[n].track_lat[idx];
-            float tlon = g_state[n].track_lon[idx];
-            // Offset from reference in metres
-            float north = (tlat - ref_lat) * 111111.0f;
-            float east  = (tlon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
-            int tx = CX  + (int)(east  * px_per_m);
-            int ty = MAP_CY - (int)(north * px_per_m);   // north = up = negative screen y
-            // Fade colour: newer = brighter
-            float frac = (float)i / (float)(cnt > 1 ? cnt - 1 : 1);
-            uint8_t r = (uint8_t)(30  + frac * 70);
-            uint8_t g2= (uint8_t)(80  + frac * 120);
-            uint8_t b = (uint8_t)(50  + frac * 30);
-            canvas_dot(a_canvas[n], tx, ty, 1, lv_color_make(r, g2, b));
+    // Track: rebuilt when a point is added or the view moves or zooms
+    bool view_changed = !have_view || isnan(v.ref_lat) || ref_lat != v.ref_lat ||
+                        ref_lon != v.ref_lon || st.radius_m != v.radius;
+    if (a_track_pts[n] && st.track_lat &&
+        (view_changed || st.track_head != v.track_head || st.track_count != v.track_count)) {
+        v.ref_lat = have_view ? ref_lat : NAN; v.ref_lon = ref_lon; v.radius = st.radius_m;
+        v.track_head = st.track_head; v.track_count = st.track_count;
+        uint16_t cnt = st.track_count;
+        int np = 0, split = 0;
+        if (have_view && cnt >= 2) {
+            int stride = (cnt + TRACK_SHOW_MAX - 2) / (TRACK_SHOW_MAX - 1);
+            if (stride < 1) stride = 1;
+            int new_from = cnt - (int)(TRACK_NEW_MS / TRACK_INTERVAL_MS);   // first "recent" sample
+            if (new_from < 0) new_from = 0;
+            for (int i = 0; i < cnt && np < TRACK_SHOW_MAX; i += stride) {
+                if (i + stride >= cnt) i = cnt - 1;          // always end on the newest
+                uint16_t idx = (st.track_head + TRACK_MAX - cnt + i) % TRACK_MAX;
+                int x, y;
+                to_px(st.track_lat[idx], st.track_lon[idx], ref_lat, ref_lon, px_per_m, &x, &y);
+                a_track_pts[n][np] = { (lv_coord_t)x, (lv_coord_t)y };
+                if (i <= new_from) split = np;
+                np++;
+            }
+        }
+        if (np >= 2 && split > 0) {
+            lv_line_set_points(a_track_old[n], a_track_pts[n], split + 1);
+            lv_obj_clear_flag(a_track_old[n], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(a_track_old[n], LV_OBJ_FLAG_HIDDEN);
+        }
+        if (np - split >= 2) {
+            lv_line_set_points(a_track_new[n], a_track_pts[n] + split, np - split);
+            lv_obj_clear_flag(a_track_new[n], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(a_track_new[n], LV_OBJ_FLAG_HIDDEN);
         }
     }
 
-    // ── Draw alarm ring ───────────────────────────────────────────────────────
-    lv_color_t ring_col = g_state[n].alarm_armed ? ALARM_COL_ARMED : ALARM_COL_DISARMED;
-    canvas_circle(a_canvas[n], CX, MAP_CY, ALARM_RING_R, ring_col, 2);
-
-    // ── Draw anchor icon at centre ────────────────────────────────────────────
-    if (has_anchor && anchor_moving(n)) {
-        // Current anchor dimmed; the new spot flashes, with its alarm circle
-        canvas_anchor(a_canvas[n], CX, MAP_CY, ANCHOR_COL_OLD);
-        float north = (g_state[n].move_lat - ref_lat) * 111111.0f;
-        float east  = (g_state[n].move_lon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
-        int mx = CX + (int)(east * px_per_m);
-        int my = MAP_CY - (int)(north * px_per_m);
-        canvas_circle(a_canvas[n], mx, my, ALARM_RING_R, ANCHOR_COL_OLD, 1);
-        if ((now / ANCHOR_FLASH_MS) % 2 == 0) {
-            canvas_anchor(a_canvas[n], mx, my, ANCHOR_COL);
-            canvas_circle(a_canvas[n], mx, my, 26, ANCHOR_COL, 2);
-        }
-    } else if (has_anchor) {
-        canvas_anchor(a_canvas[n], CX, MAP_CY, ANCHOR_COL);
-    } else {
-        // Show a crosshair until anchor is set
-        for (int i = -12; i <= 12; i++) {
-            canvas_px(a_canvas[n], CX + i, MAP_CY, lv_color_make(100, 100, 100));
-            canvas_px(a_canvas[n], CX, MAP_CY + i, lv_color_make(100, 100, 100));
+    // Anchor: none (crosshair), normal, or dimmed while moving
+    bool moving = has_anchor && anchor_moving(n);
+    int mode = !has_anchor ? 0 : (moving ? 2 : 1);
+    if (mode != v.anchor_mode) {
+        v.anchor_mode = mode;
+        if (mode == 0) {
+            lv_obj_add_flag(a_anchor_icon[n], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(a_cross[n], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            anchor_icon_color(a_anchor_icon[n], mode == 2 ? ANCHOR_COL_OLD : ANCHOR_COL);
+            lv_obj_clear_flag(a_anchor_icon[n], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(a_cross[n], LV_OBJ_FLAG_HIDDEN);
         }
     }
 
-    // ── Draw boat icon ────────────────────────────────────────────────────────
-    if (has_gps && has_anchor) {
-        float north = (own_lat - ref_lat) * 111111.0f;
-        float east  = (own_lon - ref_lon) * 111111.0f * cosf(ref_lat * (float)DEG_TO_RAD);
-        int bx2 = CX  + (int)(east  * px_per_m);
-        int by2 = MAP_CY - (int)(north * px_per_m);
-        // Clamp to BOAT_CLIP_R from map centre
-        float d = sqrtf((float)((bx2 - CX) * (bx2 - CX) + (by2 - MAP_CY) * (by2 - MAP_CY)));
-        if (d > BOAT_CLIP_R) {
-            bx2 = CX  + (int)((bx2 - CX)  * BOAT_CLIP_R / d);
-            by2 = MAP_CY + (int)((by2 - MAP_CY) * BOAT_CLIP_R / d);
+    // New spot while moving: its circle, and the anchor flashing with a halo
+    int mx = INT_MIN, my = INT_MIN;
+    if (moving) to_px(st.move_lat, st.move_lon, ref_lat, ref_lon, px_per_m, &mx, &my);
+    if (mx != v.move_x || my != v.move_y) {
+        v.move_x = mx; v.move_y = my;
+        if (mx == INT_MIN) {
+            lv_obj_add_flag(a_move_ring[n], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_set_pos(a_move_ring[n], mx - ALARM_RING_R, my - ALARM_RING_R);
+            lv_obj_set_pos(a_move_halo[n], mx - 26, my - 26);
+            lv_obj_set_pos(a_move_icon[n], mx - ICON_W / 2, my - ICON_H / 2);
+            lv_obj_clear_flag(a_move_ring[n], LV_OBJ_FLAG_HIDDEN);
         }
-        float cog = isnan(cog_deg) ? 0.0f : cog_deg;
-        canvas_arrow(a_canvas[n], bx2, by2, cog, BOAT_COL);
+    }
+    int flash = moving ? (int)((now / ANCHOR_FLASH_MS) % 2) : -1;
+    if (flash != v.flash) {
+        v.flash = flash;
+        if (flash == 0) {
+            lv_obj_clear_flag(a_move_icon[n], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(a_move_halo[n], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(a_move_icon[n], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(a_move_halo[n], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
-    lv_obj_invalidate(a_canvas[n]);
+    // Boat: moved when its position changes, redrawn when the course turns
+    if (a_boat[n]) {
+        if (has_gps && have_view) {
+            int bx, by;
+            to_px(own_lat, own_lon, ref_lat, ref_lon, px_per_m, &bx, &by);
+            float d = sqrtf((float)((bx - CX) * (bx - CX) + (by - MAP_CY) * (by - MAP_CY)));
+            if (d > BOAT_CLIP_R) {   // keep it on the screen, at the edge
+                bx = CX + (int)((bx - CX) * BOAT_CLIP_R / d);
+                by = MAP_CY + (int)((by - MAP_CY) * BOAT_CLIP_R / d);
+            }
+            int cog5 = isnan(cog_deg) ? 0 : ((int)lroundf(cog_deg / 5.0f) * 5) % 360;
+            if (cog5 < 0) cog5 += 360;
+            if (cog5 != v.boat_cog) { v.boat_cog = cog5; boat_draw(a_boat[n], (float)cog5); lv_obj_invalidate(a_boat[n]); }
+            if (bx != v.boat_x || by != v.boat_y || lv_obj_has_flag(a_boat[n], LV_OBJ_FLAG_HIDDEN)) {
+                v.boat_x = bx; v.boat_y = by;
+                lv_obj_set_pos(a_boat[n], bx - BOAT_SZ / 2, by - BOAT_SZ / 2);
+                lv_obj_clear_flag(a_boat[n], LV_OBJ_FLAG_HIDDEN);
+            }
+        } else if (!lv_obj_has_flag(a_boat[n], LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(a_boat[n], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 
     // ── Status label ──────────────────────────────────────────────────────────
     if (!a_status_lbl[n]) return;
@@ -1063,16 +1189,23 @@ void anchor_display_update(int n, float own_lat, float own_lon,
         snprintf(buf, sizeof(buf), "%.0fm  %.0f\xc2\xb0  Max:%.0fm",
             dist_m, brg_from, g_state[n].max_drift_m);
     }
-    lv_label_set_text(a_status_lbl[n], buf);
+    if (strcmp(buf, a_view[n].status) != 0) {
+        strncpy(a_view[n].status, buf, sizeof(a_view[n].status) - 1);
+        lv_label_set_text(a_status_lbl[n], buf);
+    }
 
     // ── Depth label ───────────────────────────────────────────────────────────
     if (a_depth_lbl[n]) {
         if (!isnan(depth_m)) {
             char dbuf[32];
             snprintf(dbuf, sizeof(dbuf), "D: %.1fm", depth_m);
-            lv_label_set_text(a_depth_lbl[n], dbuf);
+            if (strcmp(dbuf, a_view[n].depth) != 0) {
+                strncpy(a_view[n].depth, dbuf, sizeof(a_view[n].depth) - 1);
+                lv_label_set_text(a_depth_lbl[n], dbuf);
+            }
             a_depth_lbl_used[n] = true;
-        } else if (!a_depth_lbl_used[n]) {
+        } else if (!a_depth_lbl_used[n] && a_view[n].depth[0]) {
+            a_view[n].depth[0] = 0;
             lv_label_set_text(a_depth_lbl[n], "");
         }
     }
@@ -1082,8 +1215,10 @@ void anchor_display_update(int n, float own_lat, float own_lon,
 void anchor_display_destroy(int n) {
     if (!a_created[n]) return;
     if (a_bg[n]) { lv_obj_del(a_bg[n]); a_bg[n] = NULL; }
-    if (a_cbuf[n]) { heap_caps_free(a_cbuf[n]); a_cbuf[n] = NULL; }
-    a_canvas[n] = NULL;
+    // (a_track_pts and a_boat_buf are kept for the next create)
+    a_map[n] = a_ring[n] = a_move_ring[n] = a_move_halo[n] = NULL;
+    a_anchor_icon[n] = a_move_icon[n] = a_cross[n] = a_boat[n] = NULL;
+    a_track_old[n] = a_track_new[n] = NULL;
     a_status_lbl[n] = NULL;
     a_alarm_lbl[n]  = NULL;
     a_radius_lbl[n] = NULL;
