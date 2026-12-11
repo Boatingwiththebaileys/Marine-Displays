@@ -507,16 +507,11 @@ static void pgn_127258() {                               // Magnetic variation
     tN2kMsg m; SetN2kMagneticVariation(m, S.sid, N2kmagvar_WMM2025, days, RAD(scenario::MAG_VARIATION)); emit(m);
 }
 
-// The display's handlers keep separate engine 1 / engine 2 values only for
-// rpm, oil, coolant, alternator, fuel rate and hours. Boost, trim, load,
-// torque, gearbox and exhaust have one field each, so engine 2 sends those as
-// "not available"; otherwise the gauges would flick between the two engines.
 static void pgn_127488() {                               // Engine rapid, both engines
     for (int i = 0; i < 2; ++i) {
         const Engine& e = S.eng[i];
         tN2kMsg m;
-        if (i == 0) SetN2kEngineParamRapid(m, i, e.rpm, e.boost_kpa * 1000.0, (int8_t)S.tilt.value);
-        else        SetN2kEngineParamRapid(m, i, e.rpm);
+        SetN2kEngineParamRapid(m, i, e.rpm, e.boost_kpa * 1000.0, (int8_t)(S.tilt.value + i));
         emit(m);
     }
 }
@@ -527,25 +522,29 @@ static void pgn_127489() {                               // Engine dynamic, both
         tN2kMsg m;
         SetN2kEngineDynamicParam(m, (unsigned char)i, e.oil_kpa * 1000.0, K(e.oil_c), K(e.coolant_c), e.alt_v,
                                  e.fuel_lph, e.hours_s, N2kDoubleNA, N2kDoubleNA,
-                                 i == 0 ? (int8_t)(S.load * 100.0f) : N2kInt8NA,
-                                 i == 0 ? (int8_t)(S.load * 92.0f) : N2kInt8NA,
+                                 (int8_t)(S.load * (i == 0 ? 100.0f : 97.0f)),
+                                 (int8_t)(S.load * (i == 0 ? 92.0f : 89.0f)),
                                  tN2kEngineDiscreteStatus1(), tN2kEngineDiscreteStatus2());
         emit(m);
     }
 }
 
-static void pgn_127493() {                               // Transmission (engine 1; see above)
-    const Engine& e = S.eng[0];
-    tN2kMsg m;
-    SetN2kTransmissionParameters(m, 0, S.throttle_now > 0.02f ? N2kTG_Forward : N2kTG_Neutral,
-                                 e.trans_oil_kpa * 1000.0, K(e.trans_oil_c));
-    emit(m);
+static void pgn_127493() {                               // Transmission, both engines
+    for (int i = 0; i < 2; ++i) {
+        const Engine& e = S.eng[i];
+        tN2kMsg m;
+        SetN2kTransmissionParameters(m, i, S.throttle_now > 0.02f ? N2kTG_Forward : N2kTG_Neutral,
+                                     e.trans_oil_kpa * 1000.0, K(e.trans_oil_c));
+        emit(m);
+    }
 }
 
-static void pgn_127497() {                               // Engine trip
+static void pgn_127497() {                               // Engine trip, half the fuel each
     float rate_now = S.eng[0].fuel_lph + S.eng[1].fuel_lph;
     float avg = S.trip_hours > 0.001f ? S.trip_fuel_l / S.trip_hours : rate_now;
-    tN2kMsg m; SetN2kEngineTripParameters(m, 0, S.trip_fuel_l, avg, avg, rate_now); emit(m);
+    for (int i = 0; i < 2; ++i) {
+        tN2kMsg m; SetN2kEngineTripParameters(m, i, S.trip_fuel_l / 2, avg / 2, avg / 2, S.eng[i].fuel_lph); emit(m);
+    }
 }
 
 static void pgn_127505() {                               // Fluid levels, one per tank
@@ -561,6 +560,13 @@ static void pgn_127505() {                               // Fluid levels, one pe
     for (auto& t : tanks) {
         tN2kMsg m; SetN2kFluidLevel(m, 0, t.type, t.litres / t.capacity * 100.0, t.capacity); emit(m);
     }
+    // Second tanks, so the "2" fields have something to show
+    struct { tN2kFluidType type; float percent, capacity; } second[] = {
+        {N2kft_Fuel, 64.0f, 300.0f}, {N2kft_Water, 82.0f, 150.0f}, {N2kft_GrayWater, 35.0f, 60.0f}, {N2kft_BlackWater, 12.0f, 60.0f},
+    };
+    for (auto& t : second) {
+        tN2kMsg m; SetN2kFluidLevel(m, 1, t.type, t.percent, t.capacity); emit(m);
+    }
 }
 
 static void pgn_127506() {                               // DC detailed status (house bank)
@@ -569,13 +575,14 @@ static void pgn_127506() {                               // DC detailed status (
     tN2kMsg m;
     SetN2kDCStatus(m, S.sid, 0, N2kDCt_Battery, (unsigned char)S.house_soc, 97, hours * 3600.0, 0.02);
     emit(m);
+    SetN2kDCStatus(m, S.sid, 1, N2kDCt_Battery, 98, 95, 40.0 * 3600.0, 0.02);      // start bank
+    emit(m);
 }
 
 static void pgn_127508() {                               // Battery status, house (0) and start (1)
     tN2kMsg m;
     SetN2kDCBatStatus(m, 0, S.house_v, S.house_a, K(S.batt_c), S.sid); emit(m);
-    // One battery temperature field on the display, so the start bank sends none
-    SetN2kDCBatStatus(m, 1, S.start_v, S.start_a, N2kDoubleNA, S.sid); emit(m);
+    SetN2kDCBatStatus(m, 1, S.start_v, S.start_a, K(S.batt_c - 3.0f), S.sid); emit(m);
 }
 
 static void pgn_127751() {                               // DC voltage/current (solar controller)
@@ -663,6 +670,7 @@ static void pgn_130311() {                               // Environmental parame
 static void pgn_130312() {                               // Temperature: exhaust, sea, cabin (with set point)
     tN2kMsg m;
     SetN2kTemperature(m, S.sid, 0, N2kts_ExhaustGasTemperature, K(S.eng[0].exhaust_c)); emit(m);
+    SetN2kTemperature(m, S.sid, 1, N2kts_ExhaustGasTemperature, K(S.eng[1].exhaust_c)); emit(m);
     SetN2kTemperature(m, S.sid, 1, N2kts_SeaTemperature, K(S.sea.value));              emit(m);
     SetN2kTemperature(m, S.sid, 2, N2kts_MainCabinTemperature, K(S.cabin.value), K(22.0)); emit(m);
 }

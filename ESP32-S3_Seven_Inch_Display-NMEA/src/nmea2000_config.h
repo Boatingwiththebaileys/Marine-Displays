@@ -1,6 +1,7 @@
 #ifndef NMEA2000_CONFIG_H
 #define NMEA2000_CONFIG_H
 
+#include "n2k_source_lock.h"
 #include <Arduino.h>
 
 // CAN GPIO pins for Waveshare ESP32-S3-Touch-LCD-7 (TJA1051 transceiver)
@@ -184,6 +185,26 @@ enum N2kField : uint16_t {
     N2K_CURRENT_SET            = 142,
     N2K_CURRENT_DRIFT          = 143,
 
+    // Second tank, battery and engine: instance 1 of fields above that had
+    // no second one. (IDs are stored in saved settings: never renumber.)
+    N2K_FUEL2_LEVEL            = 150,
+    N2K_FUEL2_CAPACITY         = 151,
+    N2K_FRESHWATER2_LEVEL      = 152,
+    N2K_FRESHWATER2_CAPACITY   = 153,
+    N2K_WASTEWATER2_LEVEL      = 154,
+    N2K_BLACKWATER2_LEVEL      = 155,
+    N2K_BATTERY2_SOC           = 156,
+    N2K_BATTERY2_TIME_REMAIN   = 157,
+    N2K_BATTERY2_TEMPERATURE   = 158,
+    N2K_ENGINE2_BOOST          = 159,
+    N2K_ENGINE2_TILT_TRIM      = 160,
+    N2K_ENGINE2_LOAD           = 161,
+    N2K_ENGINE2_TORQUE         = 162,
+    N2K_TRANS2_GEAR            = 163,
+    N2K_TRANS2_OIL_PRESSURE    = 164,
+    N2K_TRANS2_OIL_TEMP        = 165,
+    N2K_TRIP2_FUEL_USED        = 166,
+
     N2K_FIELD_COUNT            // sentinel
 };
 
@@ -226,6 +247,10 @@ String data_field_label(uint16_t id);
 // Store a decoded value for the displays showing this field: an N2kField, an
 // NMEA 0183 or a motion sensor field ID. Any core.
 void data_route_value(uint16_t id, float value);
+
+// Which device and instance a field's value comes from (see n2k_source_lock.h).
+// False if the field hasn't been heard on NMEA 2000. Any core.
+bool n2k_field_source(int field, N2kSourceLock* out);
 
 // 1 if the last heading (PGN 127250) was true, 0 if magnetic.
 extern volatile int g_n2k_heading_true;

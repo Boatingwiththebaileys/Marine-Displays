@@ -381,14 +381,18 @@ static const N2kField n2k_all_fields[] = {
     N2K_ENGINE2_RPM, N2K_ENGINE2_OIL_PRESSURE, N2K_ENGINE2_OIL_TEMP,
     N2K_ENGINE2_COOLANT_TEMP, N2K_ENGINE2_ALT_VOLTAGE,
     N2K_ENGINE2_FUEL_RATE, N2K_ENGINE2_HOURS, N2K_ENGINE2_EXHAUST_TEMP,
+    N2K_ENGINE2_BOOST, N2K_ENGINE2_TILT_TRIM, N2K_ENGINE2_LOAD, N2K_ENGINE2_TORQUE,
     // Transmission
     N2K_TRANS_GEAR, N2K_TRANS_OIL_PRESSURE, N2K_TRANS_OIL_TEMP,
+    N2K_TRANS2_GEAR, N2K_TRANS2_OIL_PRESSURE, N2K_TRANS2_OIL_TEMP,
     // Trip
-    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
+    N2K_TRIP_FUEL_USED, N2K_TRIP2_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
     // Fluid levels
     N2K_FUEL_LEVEL, N2K_FRESHWATER_LEVEL, N2K_WASTEWATER_LEVEL,
     N2K_OIL_LEVEL, N2K_BLACKWATER_LEVEL, N2K_LIVEWELL_LEVEL,
     N2K_FUEL_CAPACITY, N2K_FRESHWATER_CAPACITY,
+    N2K_FUEL2_LEVEL, N2K_FUEL2_CAPACITY, N2K_FRESHWATER2_LEVEL, N2K_FRESHWATER2_CAPACITY,
+    N2K_WASTEWATER2_LEVEL, N2K_BLACKWATER2_LEVEL,
     // Navigation
     N2K_HEADING, N2K_MAGNETIC_DEVIATION, N2K_MAGNETIC_VARIATION_HDG,
     N2K_RATE_OF_TURN, N2K_MAGNETIC_VARIATION,
@@ -417,8 +421,8 @@ static const N2kField n2k_all_fields[] = {
     N2K_RUDDER_POSITION, N2K_TRIM_TAB_PORT, N2K_TRIM_TAB_STBD,
     // Battery / Electrical
     N2K_BATTERY_VOLTAGE, N2K_BATTERY_CURRENT, N2K_BATTERY_TEMPERATURE,
-    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT,
-    N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN,
+    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT, N2K_BATTERY2_TEMPERATURE,
+    N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN, N2K_BATTERY2_SOC, N2K_BATTERY2_TIME_REMAIN,
     N2K_DC_SOURCE_VOLTAGE, N2K_DC_SOURCE_CURRENT,
     // Time
     N2K_GNSS_DATETIME, N2K_SYSTEM_TIME,
@@ -3308,6 +3312,72 @@ void handle_save_gauges() {
     }
 }
 
+// ── Data Sources page ────────────────────────────────────────────────
+// Which NMEA 2000 device each value comes from, refreshed every 2 s
+
+static String json_escape(const String& in);
+
+// [[name, value, device, instance, seconds ago, other device, its instance], ...]
+// other device: one sending the same field, not used; -1 = none lately
+static void handle_n2k_sources() {
+    String j;
+    j.reserve(8192);
+    j = "[";
+    for (N2kField f : n2k_all_fields) {
+        N2kSourceLock l;
+        if (!n2k_field_source(f, &l)) continue;
+        const uint32_t now = millis();
+        const String path = String((int)f), si = data_field_unit(f), label = data_field_label(f);
+        String unit, text = "--";
+        const float v = get_sensor_value_by_path(path);
+        if (!isnan(v)) {
+            const float shown = convert_unit(v, si, path, unit);
+            const int kind = data_field_angle_kind(path, si);
+            if (kind == DATA_ANGLE_BEARING || kind == DATA_ANGLE_PLAIN) unit = "\xC2\xB0";
+            text = String(shown, (unsigned)(f == N2K_LATITUDE || f == N2K_LONGITUDE ? 5 : get_display_decimals(label.c_str())));
+            if (unit.length()) text += (unit == "\xC2\xB0" ? "" : " ") + unit;
+        }
+        const bool other = l.other_ms != 0 && now - l.other_ms < 60000;
+        if (j.length() > 1) j += ",";
+        j += "[\"" + json_escape(label) + "\",\"" + json_escape(text) + "\"," + l.src + "," + l.inst + "," +
+             (uint32_t)((now - l.ms) / 1000) + "," + (other ? (int)l.other_src : -1) + "," + (int)l.other_inst + "]";
+    }
+    j += "]";
+    config_server.sendHeader("Cache-Control", "no-store");
+    config_server.send(200, "application/json", j);
+}
+
+static void handle_sources_page() {
+    String html = "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
+    html += STYLE;
+    html += "<title>Data Sources</title></head><body><div class='container'>"
+            "<h2>Data Sources</h2>"
+            "<p style='font-size:0.9em'>Where each NMEA 2000 value comes from. A value follows one device, "
+            "so two GPSs or two depth sounders don't take turns on it:</p>"
+            "<ul style='font-size:0.9em;text-align:left'>"
+            "<li>The lowest instance (tank 0 before tank 1). Instance 1 of an engine, tank or battery also has its own &ldquo;2&rdquo; field.</li>"
+            "<li>Of devices with the same instance, the first one heard. If it sends nothing for 10 seconds, the next takes over.</li></ul>"
+            "<div style='overflow-x:auto'><table style='width:100%;border-collapse:collapse;font-size:0.9em'>"
+            "<thead><tr style='text-align:left;border-bottom:1px solid #999'>"
+            "<th>Data</th><th>Value</th><th>Device address</th><th>Instance</th><th>Last heard</th><th>Also sent by</th></tr></thead>"
+            "<tbody id='rows'><tr><td colspan='6'>Loading&hellip;</td></tr></tbody></table></div>"
+            "<p style='margin-top:20px'><a href='/'>&#8592; Back</a></p>"
+            "<script>"
+            "function cell(r,t,c){var d=r.insertCell();d.textContent=t;d.style.padding='3px 4px';if(c)d.style.color=c;}"
+            "function load(){fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){"
+            "var b=document.getElementById('rows');b.textContent='';"
+            "if(!d.length){cell(b.insertRow(),'No NMEA 2000 data received yet.');b.rows[0].cells[0].colSpan=6;return;}"
+            "d.sort(function(a,b){return a[0].localeCompare(b[0],undefined,{numeric:true});});"
+            "d.forEach(function(e){var r=b.insertRow(),old=e[4]>10;r.style.borderBottom='1px solid #ddd';"
+            "cell(r,e[0]);cell(r,e[1]);cell(r,e[2]);cell(r,e[3]);"
+            "cell(r,e[4]<3?'now':e[4]<120?e[4]+' s ago':Math.round(e[4]/60)+' min ago',old?'#b26a00':'');"
+            "cell(r,e[5]<0?'':'device '+e[5]+', instance '+e[6]);});"
+            "}).catch(function(){});}"
+            "load();setInterval(load,2000);"
+            "</script></div></body></html>";
+    config_server.send(200, "text/html", html);
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -3337,6 +3407,7 @@ void handle_root() {
 
     html += "<div class='root-actions' style='margin-top:12px;'>";
     html += "<button class='tab-btn' onclick=\"location.href='/data'\">Data Setup</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/sources'\">Data Sources</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/network'\">Network Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/gauges'\">Gauge Setup</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/needles'\">Needles</button>";
@@ -4239,6 +4310,8 @@ void setup_network() {
         config_server.sendHeader("Cache-Control", "no-store");
         config_server.send(200, "application/json", nmea0183_log_json(since));
     });
+    config_server.on("/sources", HTTP_GET, handle_sources_page);
+    config_server.on("/n2k-sources", HTTP_GET, handle_n2k_sources);
     // When each data field last arrived, for the line under the field dropdowns
     config_server.on("/field-ages", HTTP_GET, []() {
         String j = "{\"demo\":[";
