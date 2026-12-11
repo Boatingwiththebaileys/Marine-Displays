@@ -128,15 +128,13 @@
       Installing takes about a minute.
       When <b>updating</b> a screen that's already set up, leave <b>Erase device</b> unticked to keep your settings.</p>
     <div class="whatsnew small">
-      <p style="margin:14px 0 6px"><b>What's new in 1.1.1</b> (<a href="help.html">help guide</a> has the details):</p>
+      <p style="margin:14px 0 6px"><b>What's new in 1.1.3</b> (<a href="help.html">help guide</a> has the details):</p>
       <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Wind screen</b> (4" Square, Signal K and NMEA 2000): apparent and true wind on one dial, with AWA, AWS and TWA across the top and TWS and TWD below. True wind is worked out if your network doesn't send it, and the bottom two values can be changed to anything, e.g. depth and speed.</li>
-        <li><b>Check for updates</b> on every display's Firmware Update page: shows the latest stable and beta and installs them over WiFi. The Round displays have this page for the first time, so install 1.1.1 on them over USB once.</li>
-        <li><b>Single, Dual and Quad Value</b> screens (renamed from Number, Dual and Quad on the Square) can show text, such as engine state or the time and date. Missing data shows <b>--</b> instead of 0.0, wind angles show as 45° P / 45° S, and percentages are whole numbers.</li>
-        <li><b>Signal K:</b> fixed the display freezing and not reconnecting after the connection drops, and the settings page no longer freezes the display on slow WiFi.</li>
-        <li><b>4" Square:</b> sharper text with no coloured fringes, faster first start-up after a full erase, and the V4 on battery switches off by holding the power button for 3 seconds.</li>
-        <li><b>NMEA 2000:</b> tank levels and engine RPM now show the right values (they were 100 and 60 times too high), and there are new Time (UTC) and Date (UTC) fields.</li>
-        <li>Works on the non-touch versions of the boards, and the settings pages follow the screen you're editing.</li>
+        <li><b>Anchor Alarm</b> (4" Square): the alarm now works on <b>any screen</b> and sounds whatever the Buzzer setting is, with a red banner showing the distance. It also warns if the GPS position is lost, and ignores the odd bad GPS position. <b>Drop Here</b> turns into <b>Anchor Set</b> (tap it again to lift the anchor), the arrow buttons are bigger and the new spot flashes until you place it with the green tick. The track line starts when you drop the anchor, the new <b>Track</b> button clears it, and the screen no longer shakes.</li>
+        <li><b>AIS screen</b> (4" Square): no more sideways shake, <b>+</b> and <b>−</b> buttons to zoom, up to 50 targets with the nearest 10 named, and on Signal K targets arrive straight away and move as they update.</li>
+        <li><b>Gauge + Value</b> (4" Square): tick <b>Show Bottom Gauge</b> to add the bottom needle. Fixes the centre value's alarms being reset when the bottom gauge was ticked.</li>
+        <li><b>NMEA 2000:</b> with two of the same device (two GPSs, engines or tanks) each value now sticks to one of them, and a new <b>Data Sources</b> page shows which device each value comes from. New fields for a second fuel and water tank, engine, gearbox and battery bank, and the field lists show which ones are on your network.</li>
+        <li><b>Round displays:</b> update files for the Firmware Update page are now on the releases too.</li>
       </ul>
       <p style="margin:8px 0 0"><b>NMEA 2000 gauges:</b> if you set up a rev counter or tank <b>Gauge</b> on 1.1.0, change its calibration values after updating.
         RPM is now in revolutions per second (3000 RPM = <code>50</code>, so divide by 60) and tank levels are 0 to 1 (half full = <code>0.5</code>, so divide by 100), the same as Signal K.</p>
@@ -148,8 +146,14 @@
     <p class="small" style="margin:0 0 14px">Test versions that aren't finished yet and may have bugs. Please only install one if you're happy to
       test it and <a href="https://github.com/Boatingwiththebaileys/Marine-Displays/issues">report how it goes</a>.
       To go back, install the normal version above with <b>Erase device</b> unticked and your settings are kept.</p>
-    <p class="small" style="margin:0 0 14px"><b>What's new:</b> <b>4" Square</b> (Signal K and NMEA 2000): much more free memory, about 150 KB instead of 30 KB, so the display copes far better with slow WiFi, the settings pages and Signal K reconnecting.
-      Wind screen: the A and T pointers now glide smoothly to each new reading, and redraw faster.</p>
+    <p class="small" style="margin:0 0 14px"><b>What's new:</b> the <b>AIS screen</b> on the <b>4" Square</b> (Signal K and NMEA 2000):</p>
+    <ul class="small" style="margin:0 0 14px 18px;padding:0">
+      <li>No more occasional sideways shake, and targets move smoothly.</li>
+      <li><b>+</b> and <b>−</b> buttons in the bottom right to zoom in and out. The new range is saved when you leave the screen and shows on the configuration page.</li>
+      <li>Up to 50 targets instead of 20. When there are more, the nearest are kept.</li>
+      <li>Every target on the screen is named, up to the nearest 10.</li>
+      <li>Signal K: targets arrive straight away and update as they move, instead of being downloaded every 5 seconds. Fixes targets not showing on some setups.</li>
+    </ul>
     <div class="boards">
       <div class="board" data-beta="square" hidden>
         <div class="source sk"><img src="img/signalk.svg" alt="">Signal K</div>
@@ -179,6 +183,14 @@
         <div class="source sk"><img src="img/signalk.svg" alt="">Signal K</div>
         <h3>2.1" Round Display</h3>
         <esp-web-install-button manifest="beta/manifest-round-21.json">
+          <span slot="unsupported" class="unsupported">This browser can't install firmware. Use Chrome or Edge on a computer.</span>
+          <span slot="not-allowed" class="unsupported">Open this page over HTTPS to install.</span>
+        </esp-web-install-button>
+      </div>
+      <div class="board" data-beta="rlcd-42" hidden>
+        <div class="source sk"><img src="img/signalk.svg" alt="">Signal K</div>
+        <h3>4.2" RLCD Display</h3>
+        <esp-web-install-button manifest="beta/manifest-rlcd-42.json">
           <span slot="unsupported" class="unsupported">This browser can't install firmware. Use Chrome or Edge on a computer.</span>
           <span slot="not-allowed" class="unsupported">Open this page over HTTPS to install.</span>
         </esp-web-install-button>

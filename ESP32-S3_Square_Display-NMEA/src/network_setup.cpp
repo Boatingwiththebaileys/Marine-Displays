@@ -354,14 +354,18 @@ static const N2kField n2k_all_fields[] = {
     N2K_ENGINE2_RPM, N2K_ENGINE2_OIL_PRESSURE, N2K_ENGINE2_OIL_TEMP,
     N2K_ENGINE2_COOLANT_TEMP, N2K_ENGINE2_ALT_VOLTAGE,
     N2K_ENGINE2_FUEL_RATE, N2K_ENGINE2_HOURS, N2K_ENGINE2_EXHAUST_TEMP,
+    N2K_ENGINE2_BOOST, N2K_ENGINE2_TILT_TRIM, N2K_ENGINE2_LOAD, N2K_ENGINE2_TORQUE,
     // Transmission
     N2K_TRANS_GEAR, N2K_TRANS_OIL_PRESSURE, N2K_TRANS_OIL_TEMP,
+    N2K_TRANS2_GEAR, N2K_TRANS2_OIL_PRESSURE, N2K_TRANS2_OIL_TEMP,
     // Trip
-    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY,
+    N2K_TRIP_FUEL_USED, N2K_FUEL_RATE_AVG, N2K_FUEL_RATE_ECONOMY, N2K_TRIP2_FUEL_USED,
     // Fluid levels
     N2K_FUEL_LEVEL, N2K_FRESHWATER_LEVEL, N2K_WASTEWATER_LEVEL,
     N2K_OIL_LEVEL, N2K_BLACKWATER_LEVEL, N2K_LIVEWELL_LEVEL,
     N2K_FUEL_CAPACITY, N2K_FRESHWATER_CAPACITY,
+    N2K_FUEL2_LEVEL, N2K_FRESHWATER2_LEVEL, N2K_WASTEWATER2_LEVEL, N2K_BLACKWATER2_LEVEL,
+    N2K_FUEL2_CAPACITY, N2K_FRESHWATER2_CAPACITY,
     // Navigation
     N2K_HEADING, N2K_MAGNETIC_DEVIATION, N2K_MAGNETIC_VARIATION_HDG,
     N2K_RATE_OF_TURN, N2K_MAGNETIC_VARIATION,
@@ -390,8 +394,9 @@ static const N2kField n2k_all_fields[] = {
     N2K_RUDDER_POSITION, N2K_TRIM_TAB_PORT, N2K_TRIM_TAB_STBD,
     // Battery / Electrical
     N2K_BATTERY_VOLTAGE, N2K_BATTERY_CURRENT, N2K_BATTERY_TEMPERATURE,
-    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT,
     N2K_BATTERY_SOC, N2K_BATTERY_TIME_REMAIN,
+    N2K_BATTERY2_VOLTAGE, N2K_BATTERY2_CURRENT, N2K_BATTERY2_TEMPERATURE,
+    N2K_BATTERY2_SOC, N2K_BATTERY2_TIME_REMAIN,
     N2K_DC_SOURCE_VOLTAGE, N2K_DC_SOURCE_CURRENT,
     // Time
     N2K_GNSS_DATETIME, N2K_SYSTEM_TIME,
@@ -524,6 +529,7 @@ void save_preferences(bool skip_screen_blobs = false) {
         // Persist device settings
         preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
         preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
@@ -633,6 +639,7 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putUShort("signalk_port", saved_signalk_port);
                     preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
                     preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
@@ -716,6 +723,17 @@ void save_preferences(bool skip_screen_blobs = false) {
 } // end save_preferences
 
 // Load preferences and screen configs from NVS or SD fallback
+bool save_screen_config_now(int s);
+static bool gnum_alarms_moved = false;   // set by load_preferences(); saved in main setup
+
+// Save the screens once after load_preferences() moved the Gauge + Value alarms
+void save_moved_gnum_alarms() {
+    if (!gnum_alarms_moved) return;
+    gnum_alarms_moved = false;
+    for (int s = 0; s < NUM_SCREENS; ++s) save_screen_config_now(s);
+    Serial.println("[CONFIG] Gauge + Value alarm settings saved in their new place");
+}
+
 void load_preferences() {
     // Load settings (WiFi, Signalk) from SETTINGS_NAMESPACE
     preferences.end();
@@ -735,6 +753,7 @@ void load_preferences() {
         // Load device settings
         buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
         // Arm cooldown timer so the first alarm fires after one cooldown period,
         // preventing spurious alarm from 0.00 before real SK data arrives.
         first_run_buzzer = false;
@@ -946,6 +965,33 @@ void load_preferences() {
         Serial.println("[CONFIG RESTORE] Screen configs restored from SD after NVS was blank/default.");
     }
 
+    // Gauge + Value centre alarms used to share the bottom gauge's zone 1/2
+    // slots. Move them to their own slots once, so the bottom gauge can be
+    // shown on Gauge + Value screens. Every screen is marked, so a screen
+    // changed to Gauge + Value later keeps its bottom gauge zones.
+    for (int s = 0; s < NUM_SCREENS; ++s) {
+        ScreenConfig& c = screen_configs[s];
+        if (strncmp(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0])) == 0) continue;
+        if (c.display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
+            GNUM_LOW_THRESH(c)  = c.min[1][1];
+            GNUM_LOW_ON(c)      = c.buzzer[1][1];
+            GNUM_HIGH_THRESH(c) = c.max[1][2];
+            GNUM_HIGH_ON(c)     = c.buzzer[1][2];
+            for (int z = 1; z <= 2; ++z) {   // these held the alarms, not zones
+                c.min[1][z] = c.max[1][z] = 0.0f;
+                c.buzzer[1][z] = 0;
+            }
+            Serial.printf("[CONFIG] screen %d: Gauge + Value alarms moved (low %s %.2f, high %s %.2f)\n", s + 1,
+                          GNUM_LOW_ON(c) ? "on" : "off", GNUM_LOW_THRESH(c),
+                          GNUM_HIGH_ON(c) ? "on" : "off", GNUM_HIGH_THRESH(c));
+        } else {
+            GNUM_LOW_THRESH(c) = GNUM_HIGH_THRESH(c) = 0.0f;
+            GNUM_LOW_ON(c) = GNUM_HIGH_ON(c) = 0;
+        }
+        strncpy(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0]));
+        gnum_alarms_moved = true;
+    }
+
     // Copy loaded calibration into gauge_cal for runtime use
     // Debug: dump raw screen_configs contents (strings + small hex preview) to help diagnose missing icon paths
     for (int si = 0; si < NUM_SCREENS; ++si) {
@@ -1071,13 +1117,57 @@ void handle_gauges_page() {
     // Fragments now emit empty <select class="n2k-sel" data-val="..."> elements.
     // populateN2kSelects() fills them after each fragment is injected into the DOM,
     // eliminating 3-12 KB of repeated <option> markup from every fragment response.
-    html += "var N2K_OPTS_HTML='<option value=\"0\">-- None --</option>";
+    // Fields the display has heard on the network (from /n2k-sources) are listed
+    // first under "On your network"; the rest stay below under "Not heard yet",
+    // so a screen can still be set up before the display is on the boat.
+    html += "var N2K_F=[";
     for (int i = 0; i < n2k_all_fields_count; ++i) {
         N2kField f = n2k_all_fields[i];
-        html += "<option value=\""; html += (int)f; html += "\">";
-        html += n2k_field_label(f); html += "</option>";
+        if (i) html += ",";
+        html += "["; html += (int)f; html += ",\""; html += n2k_field_label(f); html += "\"]";
     }
-    html += "<option value=\"__custom__\">Custom path...</option>';\n";
+    html += "];\n";
+    html += "function n2kOpts(heard){\n";
+    html += "  var on='',off='';\n";
+    html += "  var non=0,noff=0;\n";
+    html += "  for(var i=0;i<N2K_F.length;i++){var v=N2K_F[i][0],l=N2K_F[i][1];if(heard&&heard[v]){on+='<option value=\"'+v+'\">&#10003; '+l+'</option>';non++;}else{off+='<option value=\"'+v+'\">'+l+'</option>';noff++;}}\n";
+    html += "  var h='<option value=\"0\">-- None --</option>';\n";
+    html += "  h+=on?'<optgroup label=\"&#10003; On your network ('+non+')\">'+on+'</optgroup><optgroup label=\"Not heard yet ('+noff+')\">'+off+'</optgroup>':off;\n";
+    html += "  return h+'<option value=\"__custom__\">Custom path...</option>';\n";
+    html += "}\n";
+    html += "var N2K_OPTS_HTML=n2kOpts(null);\n";
+    // Line under each dropdown: green if the chosen field is on the network,
+    // amber if not. Hidden until the heard list has arrived.
+    html += "var N2K_HEARD=null;\n";
+    html += "function n2kHint(sel){\n";
+    html += "  var t=document.getElementById(sel.id.replace(/_s$/,'_t'))||sel;\n";
+    html += "  var h=t.nextElementSibling;\n";
+    html += "  if(!h||h.className!=='n2k-hint'){h=document.createElement('div');h.className='n2k-hint';h.style.cssText='font-size:0.85em;font-weight:600;margin:3px 0 6px';t.parentNode.insertBefore(h,t.nextSibling);}\n";
+    html += "  var v=sel.value;\n";
+    html += "  if(!N2K_HEARD||v==='0'||v==='__custom__'){h.style.display='none';return;}\n";
+    html += "  h.style.display='block';\n";
+    html += "  if(N2K_HEARD[v]){h.innerHTML='&#10003; On your network';h.style.color='#1a7f37';}\n";
+    html += "  else{h.innerHTML='&#9888; Not heard on your network yet';h.style.color='#b26a00';}\n";
+    html += "}\n";
+    html += "document.addEventListener('change',function(e){if(e.target.classList&&e.target.classList.contains('n2k-sel'))n2kHint(e.target);});\n";
+    // Re-fill dropdowns already on the page (including parked tabs), keeping
+    // whatever each one currently has selected.
+    html += "function regroupN2k(root){\n";
+    html += "  var sels=root.querySelectorAll('.n2k-sel');\n";
+    html += "  for(var i=0;i<sels.length;i++){var v=sels[i].value;if(!sels[i].options.length)continue;sels[i].innerHTML=N2K_OPTS_HTML;sels[i].value=v;n2kHint(sels[i]);}\n";
+    html += "}\n";
+    // Asked for once the page has settled (the server handles one request at
+    // a time and drops some while the page is loading), retried if dropped.
+    html += "function loadHeard(n){\n";
+    html += "  fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){\n";
+    html += "    if(!d.length)return;\n";
+    html += "    var m={};for(var i=0;i<d.length;i++)m[d[i].f]=1;\n";
+    html += "    N2K_HEARD=m;N2K_OPTS_HTML=n2kOpts(m);\n";
+    html += "    regroupN2k(document);\n";
+    html += "    for(var k in tabNodes)regroupN2k(tabNodes[k]);\n";
+    html += "  }).catch(function(){if(n<5)setTimeout(function(){loadHeard(n+1);},1500);});\n";
+    html += "}\n";
+    html += "setTimeout(function(){loadHeard(0);},1500);\n";
 
     // Populate all .n2k-sel selects within a given DOM root element.
     // Reads the data-val attribute to set the correct initial selection,
@@ -1097,6 +1187,7 @@ void handle_gauges_page() {
     html += "      if(txt){txt.style.display='inline-block';txt.value=val;}\n";
     html += "      if(hid)hid.value=val;\n";
     html += "    }\n";
+    html += "    n2kHint(sel);\n";
     html += "  }\n";
     html += "}\n";
 
@@ -1273,7 +1364,7 @@ void handle_gauges_page() {
     html += "}\n";
 
     // Keepalive: ping every 8s so the idle watchdog doesn't resume prematurely
-    html += "setInterval(function(){fetch('/gauges/ping').catch(function(){});},8000);\n";
+    html += "setInterval(function(){fetch('/gauges/ping').then(function(r){return r.json();}).then(function(j){(j.ais||[]).forEach(function(v,i){if(v<0)return;var e=document.querySelector('select[name=ais_range_'+i+']');if(e&&document.activeElement!==e&&e.value!=String(v))e.value=String(v);});}).catch(function(){});},8000);\n";
     // Immediate resume when user navigates away or closes the page
     html += "window.addEventListener('pagehide',function(){navigator.sendBeacon('/gauges/close');});\n";
     html += "window.addEventListener('beforeunload',function(){navigator.sendBeacon('/gauges/close');});\n";
@@ -1709,13 +1800,13 @@ void handle_gauges_screen() {
     html += "<div style='margin-bottom:8px;'><label>Font Color: <input name='gauge_num_center_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].gauge_num_center_font_color[0] ? screen_configs[s].gauge_num_center_font_color : "#FFFFFF") + "'></label></div>";
     // Center number alarms
     html += "<div class='icon-section'><h5 style='margin:0 0 8px;'>Alarms</h5><div style='display:flex;gap:16px;flex-wrap:wrap;'>";
-    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].min[1][1]) + "' style='width:90px'></label> ";
+    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_LOW_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_low_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][1]) html += " checked";
+    if (GNUM_LOW_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div>";
-    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
+    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_HIGH_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_high_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][2]) html += " checked";
+    if (GNUM_HIGH_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div></div></div>";
     } // end displayType == DISPLAY_TYPE_GAUGE_NUMBER
     flushHtml();
@@ -2154,14 +2245,13 @@ void handle_save_gauges() {
                     }
 
                     // Save gauge+number center alarm thresholds — only for GAUGE_NUMBER screens
-                    // min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
                     if (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
                         if (config_server.hasArg("gnum_low_thresh_" + String(s)))
-                            screen_configs[s].min[1][1] = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][1] = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
+                            GNUM_LOW_THRESH(screen_configs[s]) = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
+                        GNUM_LOW_ON(screen_configs[s]) = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
                         if (config_server.hasArg("gnum_high_thresh_" + String(s)))
-                            screen_configs[s].max[1][2] = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][2] = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
+                            GNUM_HIGH_THRESH(screen_configs[s]) = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
+                        GNUM_HIGH_ON(screen_configs[s]) = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
                     }
                     
                     // Graph chart type
@@ -2490,6 +2580,90 @@ void handle_save_gauges() {
     }
 }
 
+// Save the screen settings now, outside the web page (e.g. the AIS range
+// buttons on the display). Writes the NVS blob for screen s and, when a card
+// is fitted, /config/screens.bin (which is loaded in preference to NVS).
+// Returns false if it should be tried again later.
+bool save_screen_config_now(int s) {
+    if (s < 0 || s >= NUM_SCREENS) return true;
+    for (int i = 0; i < NUM_SCREENS; ++i)
+        for (int g = 0; g < 2; ++g) for (int p = 0; p < 5; ++p) screen_configs[i].cal[g][p] = gauge_cal[i][g][p];
+
+    nvs_handle_t h;
+    if (nvs_open(PREF_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        char key[16];
+        snprintf(key, sizeof(key), "screen%d", s);
+        esp_err_t err = nvs_set_blob(h, key, &screen_configs[s], sizeof(ScreenConfig));
+        nvs_commit(h);
+        nvs_close(h);
+        Serial.printf("[SAVE] screen %d to NVS -> %s\n", s + 1, esp_err_to_name(err));
+    }
+
+    if (SD_MMC.cardType() == CARD_NONE) return true;
+    // SDMMC needs internal RAM for DMA; try again later if it's short
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20 * 1024) {
+        Serial.println("[SAVE] internal RAM low, card write postponed");
+        return false;
+    }
+    if (!SD_MMC.exists("/config")) SD_MMC.mkdir("/config");
+    size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
+    File f = SD_MMC.open("/config/screens.bin.tmp", FILE_WRITE);
+    if (!f) { Serial.println("[SAVE] can't open /config/screens.bin.tmp"); return true; }
+    size_t wrote = f.write((const uint8_t *)screen_configs, total);
+    f.flush();
+    f.close();
+    if (wrote == total) {
+        SD_MMC.remove("/config/screens.bin");
+        SD_MMC.rename("/config/screens.bin.tmp", "/config/screens.bin");
+        Serial.printf("[SAVE] screen %d to /config/screens.bin\n", s + 1);
+    } else {
+        SD_MMC.remove("/config/screens.bin.tmp");
+        Serial.printf("[SAVE] short write to card (%u/%u B), original kept\n", (unsigned)wrote, (unsigned)total);
+    }
+    return true;
+}
+
+// Data Sources page: which NMEA 2000 device and instance each value is
+// following, refreshed every 2 s from /n2k-sources
+static void handle_sources_page() {
+    String html = "<!DOCTYPE html><html><head><meta charset='UTF-8'>";
+    html += STYLE;
+    html += "<title>Data Sources</title></head><body><div class='container'>";
+    html += "<h2>Data Sources</h2>";
+    html += "<p style='font-size:0.9em'>Each value on your display follows one device. With two of the same "
+            "(two GPSs, two engines) the lowest instance wins, then the lowest device address. "
+            "If that device goes quiet for 10 seconds the display moves to the next one.</p>";
+    html += "<table style='width:100%;border-collapse:collapse;font-size:0.9em'>"
+            "<thead><tr style='text-align:left;border-bottom:1px solid #ccc'>"
+            "<th>Data</th><th>Value</th><th>Device</th><th>Instance</th><th>Last heard</th></tr></thead>"
+            "<tbody id='rows'><tr><td colspan='5'>Waiting for data&hellip;</td></tr></tbody></table>";
+    html += "<p style='margin-top:20px'><a href='/'>&#8592; Back</a></p>";
+    html += "<script>"
+            "function fmt(v,u,n){if(v===null)return '--';"
+            "if(/Latitude|Longitude/.test(n))return v.toFixed(5);"
+            "if(u=='Hz')return Math.round(v*60)+' rpm';"
+            "if(u=='K')return (v-273.15).toFixed(1)+' &deg;C';"
+            "if(u=='ratio')return (v*100).toFixed(0)+' %';"
+            "if(u=='m/s')return (v*1.943844).toFixed(1)+' kn';"
+            "if(u=='rad')return (v*180/Math.PI).toFixed(1)+' &deg;';"
+            "if(u=='Pa')return (v/100).toFixed(0)+' mbar';"
+            "if(u=='m3')return (v*1000).toFixed(0)+' L';"
+            "if(u=='s')return (v/3600).toFixed(1)+' h';"
+            "if(u=='m_depth'||u=='m')return v.toFixed(1)+' m';"
+            "return v.toFixed(Math.abs(v)<1000?1:0)+(u?' '+u:'');}"
+            "function load(){fetch('/n2k-sources').then(function(r){return r.json();}).then(function(d){"
+            "var h='';d.sort(function(a,b){return a.name<b.name?-1:1;});"
+            "d.forEach(function(e){var n=e.name.replace(/ \\[.*\\]$/,'');"
+            "var age=e.age_ms<2000?'now':Math.round(e.age_ms/1000)+' s ago';"
+            "h+='<tr style=\"border-bottom:1px solid #eee\"><td>'+n+'</td><td>'+fmt(e.value,e.u,n)+'</td><td>'+e.src+'</td><td>'+e.inst+'</td><td>'+age+'</td></tr>';});"
+            "document.getElementById('rows').innerHTML=h||'<tr><td colspan=5>No NMEA 2000 data heard yet</td></tr>';"
+            "}).catch(function(){});}"
+            "load();setInterval(load,2000);"
+            "</script>";
+    html += "</div></body></html>";
+    config_server.send(200, "text/html", html);
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -2524,6 +2698,7 @@ void handle_root() {
     html += "<button class='tab-btn' onclick=\"location.href='/assets'\">Assets</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/device'\">Device Settings</button>";
     html += "<button class='tab-btn' onclick=\"location.href='/update'\">Firmware Update</button>";
+    html += "<button class='tab-btn' onclick=\"location.href='/sources'\">Data Sources</button>";
     html += "</div>"; // root-actions
     html += "<div style='text-align:center;margin-top:18px;font-size:0.8em;color:#888;'>Firmware: " + String(FW_VERSION) + "</div>";
     html += "</div>"; // tab-content
@@ -2845,6 +3020,17 @@ void handle_device_page() {
     html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s pause</option>";
     html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s pause</option>";
     html += "</select></div>";
+    // How long a reading can be missing before needles hide and values show "--"
+    {
+        static const uint16_t opts[] = {10, 30, 60, 120, 300, 600, 0};
+        static const char* const names[] = {"10 s", "30 s", "1 min", "2 min", "5 min", "10 min", "Never"};
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout'>";
+        for (int i = 0; i < 7; i++)
+            html += "<option value='" + String(opts[i]) + "'" + String(data_timeout_sec == opts[i] ? " selected" : "") + ">" + names[i] + "</option>";
+        html += "</select></div>";
+        html += "<p style='font-size:0.85em;color:#666;margin:2px 0 10px'>Gauge needles hide and values show -- when a reading hasn't arrived for this long. "
+                "Pick a longer time if some of your data only updates now and then.</p>";
+    }
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -2938,6 +3124,12 @@ void handle_save_device() {
 
         buzzer_mode = bm;
         buzzer_cooldown_sec = bcd;
+        // "No data after" (seconds, 0 = never); only the listed choices
+        if (config_server.hasArg("data_timeout")) {
+            int dt = config_server.arg("data_timeout").toInt();
+            if (dt != 0 && dt != 10 && dt != 30 && dt != 60 && dt != 120 && dt != 300 && dt != 600) dt = DATA_TIMEOUT_DEFAULT_SEC;
+            data_timeout_sec = (uint16_t)dt;
+        }
         // Arm cooldown so first alarm fires after one cooldown period, not immediately.
         // Prevents spurious alarm on 0.00 value when mode is first enabled.
         first_run_buzzer = false;
@@ -2988,6 +3180,8 @@ void handle_save_device() {
 
 // Needle style WebUI handlers
 void handle_needles_page() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -3030,9 +3224,7 @@ void handle_needles_page() {
         int t = screen_configs[screen].display_type;
         String n = String(screen + 1);
         String note;
-        if (t == DISPLAY_TYPE_GAUGE_NUMBER && gauge == 1)
-            note = "Screen " + n + " is a Gauge + Value screen, which has only the top needle.";
-        else if (t == DISPLAY_TYPE_GAUGE && gauge == 1 && !screen_configs[screen].show_bottom)
+        if ((t == DISPLAY_TYPE_GAUGE || t == DISPLAY_TYPE_GAUGE_NUMBER) && gauge == 1 && !screen_configs[screen].show_bottom)
             note = "The bottom gauge is switched off on screen " + n + ", so this needle isn't shown.";
         else if (t != DISPLAY_TYPE_GAUGE && t != DISPLAY_TYPE_GAUGE_NUMBER)
             note = "Screen " + n + " is a " + typeName(screen) + " screen, which doesn't use gauge needles.";
@@ -3066,6 +3258,8 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -3103,6 +3297,33 @@ void handle_save_needles() {
 }
 
 
+// Set once WiFi has connected at start-up. Only then does wifi_keepalive()
+// try to get the connection back; the setup-hotspot fallback is unchanged.
+static bool s_wifi_sta_ok = false;
+
+// Called from loop(). If a working WiFi connection drops (router restarted,
+// out of range), ask the radio to rejoin once a minute until it is back.
+// Without this the display could stay offline until it was restarted.
+void wifi_keepalive() {
+    if (!s_wifi_sta_ok || WiFi.getMode() != WIFI_STA) return;
+    static uint32_t last_try = 0;
+    static bool was_down = false;
+    if (WiFi.status() == WL_CONNECTED) {
+        if (was_down) {
+            was_down = false;
+            Serial.printf("[WiFi] Reconnected, signal %d dBm, IP %s\n",
+                          (int)WiFi.RSSI(), WiFi.localIP().toString().c_str());
+        }
+        return;
+    }
+    uint32_t now = millis();
+    if (!was_down) { was_down = true; last_try = now; Serial.println("[WiFi] Connection lost"); return; }
+    if (now - last_try < 60000) return;
+    last_try = now;
+    Serial.println("[WiFi] Still not connected, trying to rejoin");
+    WiFi.reconnect();
+}
+
 void setup_network() {
     Serial.begin(115200);
     delay(100);
@@ -3139,6 +3360,7 @@ void setup_network() {
     }
     if (WiFi.status() == WL_CONNECTED) {
         // Disable power-save so the radio stays awake between loop() calls.
+        s_wifi_sta_ok = true;
         WiFi.setSleep(false);
         Serial.printf("\nWiFi connected! Signal %d dBm (-50 good, -70 weak, -80 poor)\n", (int)WiFi.RSSI());
         Serial.print("IP: ");
@@ -3169,7 +3391,15 @@ void setup_network() {
     config_server.on("/gauges", handle_gauges_page);
     config_server.on("/gauges/ping", []() {
         g_config_page_last_seen = millis();
-        config_server.send(204);
+        // AIS range per screen (-1 if not AIS), so the page follows the
+        // + / - buttons on the display
+        String j = "{\"ais\":[";
+        for (int s = 0; s < NUM_SCREENS; s++) {
+            if (s) j += ",";
+            j += String(screen_configs[s].display_type == DISPLAY_TYPE_AIS ? (int)screen_configs[s].graph_time_range : -1);
+        }
+        j += "]}";
+        config_server.send(200, "application/json", j);
     });
     config_server.on("/gauges/close", []() {
         Serial.println("[CFG] Config page closed (explicit), resuming");
@@ -3202,6 +3432,10 @@ void setup_network() {
     config_server.on("/save-wifi", HTTP_POST, handle_save_wifi);
     config_server.on("/scan-wifi", HTTP_GET, handle_scan_wifi);
     config_server.on("/scan-wifi-results", HTTP_GET, handle_scan_wifi_results);
+    config_server.on("/sources", HTTP_GET, handle_sources_page);
+    config_server.on("/n2k-sources", HTTP_GET, []() {
+        config_server.send(200, "application/json", n2k_sources_json());
+    });
     config_server.on("/n2k-stats", HTTP_GET, []() {
         String json = "{\"pgns\":" + String(get_n2k_msg_count());
         if (n2k_gw_enabled()) {

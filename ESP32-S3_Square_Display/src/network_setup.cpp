@@ -338,6 +338,7 @@ void save_preferences(bool skip_screen_blobs = false) {
         // Persist device settings
         preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
         preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
@@ -447,6 +448,7 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putUShort("signalk_port", saved_signalk_port);
                     preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
                     preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
@@ -527,6 +529,17 @@ void save_preferences(bool skip_screen_blobs = false) {
 } // end save_preferences
 
 // Load preferences and screen configs from NVS or SD fallback
+bool save_screen_config_now(int s);
+static bool gnum_alarms_moved = false;   // set by load_preferences(); saved in main setup
+
+// Save the screens once after load_preferences() moved the Gauge + Value alarms
+void save_moved_gnum_alarms() {
+    if (!gnum_alarms_moved) return;
+    gnum_alarms_moved = false;
+    for (int s = 0; s < NUM_SCREENS; ++s) save_screen_config_now(s);
+    Serial.println("[CONFIG] Gauge + Value alarm settings saved in their new place");
+}
+
 void load_preferences() {
     // Load settings (WiFi, Signalk) from SETTINGS_NAMESPACE
     preferences.end();
@@ -545,6 +558,7 @@ void load_preferences() {
         // Load device settings
         buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
         // Arm cooldown timer so the first alarm fires after one cooldown period,
         // preventing spurious alarm from 0.00 before real SK data arrives.
         first_run_buzzer = false;
@@ -735,6 +749,33 @@ void load_preferences() {
 
     if (restored_from_sd) {
         Serial.println("[CONFIG RESTORE] Screen configs restored from SD after NVS was blank/default.");
+    }
+
+    // Gauge + Value centre alarms used to share the bottom gauge's zone 1/2
+    // slots. Move them to their own slots once, so the bottom gauge can be
+    // shown on Gauge + Value screens. Every screen is marked, so a screen
+    // changed to Gauge + Value later keeps its bottom gauge zones.
+    for (int s = 0; s < NUM_SCREENS; ++s) {
+        ScreenConfig& c = screen_configs[s];
+        if (strncmp(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0])) == 0) continue;
+        if (c.display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
+            GNUM_LOW_THRESH(c)  = c.min[1][1];
+            GNUM_LOW_ON(c)      = c.buzzer[1][1];
+            GNUM_HIGH_THRESH(c) = c.max[1][2];
+            GNUM_HIGH_ON(c)     = c.buzzer[1][2];
+            for (int z = 1; z <= 2; ++z) {   // these held the alarms, not zones
+                c.min[1][z] = c.max[1][z] = 0.0f;
+                c.buzzer[1][z] = 0;
+            }
+            Serial.printf("[CONFIG] screen %d: Gauge + Value alarms moved (low %s %.2f, high %s %.2f)\n", s + 1,
+                          GNUM_LOW_ON(c) ? "on" : "off", GNUM_LOW_THRESH(c),
+                          GNUM_HIGH_ON(c) ? "on" : "off", GNUM_HIGH_THRESH(c));
+        } else {
+            GNUM_LOW_THRESH(c) = GNUM_HIGH_THRESH(c) = 0.0f;
+            GNUM_LOW_ON(c) = GNUM_HIGH_ON(c) = 0;
+        }
+        strncpy(c.color[1][0], GNUM_ALARMS_MARK, sizeof(c.color[1][0]));
+        gnum_alarms_moved = true;
     }
 
     // Copy loaded calibration into gauge_cal for runtime use
@@ -1040,7 +1081,7 @@ void handle_gauges_page() {
     // Keepalive: ping every 8s so the 60s idle watchdog doesn't resume WS
     // Only a visible tab keeps Signal K paused: a forgotten background tab
     // (or a phone with the page left open) mustn't stop the display's data.
-    html += "setInterval(function(){if(document.visibilityState==='visible')fetch('/gauges/ping').catch(function(){});},8000);\n";
+    html += "setInterval(function(){if(document.visibilityState==='visible')fetch('/gauges/ping').then(function(r){return r.json();}).then(function(j){(j.ais||[]).forEach(function(v,i){if(v<0)return;var e=document.querySelector('select[name=ais_range_'+i+']');if(e&&document.activeElement!==e&&e.value!=String(v))e.value=String(v);});}).catch(function(){});},8000);\n";
 
     // Load first tab on page load
     html += "document.addEventListener('DOMContentLoaded',function(){\n";
@@ -1435,13 +1476,13 @@ void handle_gauges_screen() {
     html += "<div style='margin-bottom:8px;'><label>Font Color: <input name='gauge_num_center_font_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].gauge_num_center_font_color[0] ? screen_configs[s].gauge_num_center_font_color : "#FFFFFF") + "'></label></div>";
     // Center number alarms
     html += "<div class='icon-section'><h5 style='margin:0 0 8px;'>Alarms</h5><div style='display:flex;gap:16px;flex-wrap:wrap;'>";
-    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].min[1][1]) + "' style='width:90px'></label> ";
+    html += "<div><label>Low Alarm &lt; <input name='gnum_low_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_LOW_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_low_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][1]) html += " checked";
+    if (GNUM_LOW_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div>";
-    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(screen_configs[s].max[1][2]) + "' style='width:90px'></label> ";
+    html += "<div><label>High Alarm &gt; <input name='gnum_high_thresh_" + String(s) + "' type='number' step='any' value='" + String(GNUM_HIGH_THRESH(screen_configs[s])) + "' style='width:90px'></label> ";
     html += "<label><input type='checkbox' name='gnum_high_buz_" + String(s) + "'";
-    if (screen_configs[s].buzzer[1][2]) html += " checked";
+    if (GNUM_HIGH_ON(screen_configs[s])) html += " checked";
     html += "> Enable</label></div></div></div>";
     html += "</div>"; // close gaugenumconfig
     flushHtml();
@@ -1834,14 +1875,13 @@ void handle_save_gauges() {
                     }
 
                     // Save gauge+number center alarm thresholds — only for GAUGE_NUMBER screens
-                    // min[1][1]/buzzer[1][1]=low, max[1][2]/buzzer[1][2]=high
                     if (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
                         if (config_server.hasArg("gnum_low_thresh_" + String(s)))
-                            screen_configs[s].min[1][1] = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][1] = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
+                            GNUM_LOW_THRESH(screen_configs[s]) = config_server.arg("gnum_low_thresh_" + String(s)).toFloat();
+                        GNUM_LOW_ON(screen_configs[s]) = config_server.hasArg("gnum_low_buz_" + String(s)) ? 1 : 0;
                         if (config_server.hasArg("gnum_high_thresh_" + String(s)))
-                            screen_configs[s].max[1][2] = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
-                        screen_configs[s].buzzer[1][2] = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
+                            GNUM_HIGH_THRESH(screen_configs[s]) = config_server.arg("gnum_high_thresh_" + String(s)).toFloat();
+                        GNUM_HIGH_ON(screen_configs[s]) = config_server.hasArg("gnum_high_buz_" + String(s)) ? 1 : 0;
                     }
                     
                     // Graph chart type
@@ -2132,6 +2172,49 @@ void handle_save_gauges() {
     }
 }
 
+// Save the screen settings now, outside the web page (e.g. the AIS range
+// buttons on the display). Writes the NVS blob for screen s and, when a card
+// is fitted, /config/screens.bin (which is loaded in preference to NVS).
+// Returns false if it should be tried again later.
+bool save_screen_config_now(int s) {
+    if (s < 0 || s >= NUM_SCREENS) return true;
+    for (int i = 0; i < NUM_SCREENS; ++i)
+        for (int g = 0; g < 2; ++g) for (int p = 0; p < 5; ++p) screen_configs[i].cal[g][p] = gauge_cal[i][g][p];
+
+    nvs_handle_t h;
+    if (nvs_open(PREF_NAMESPACE, NVS_READWRITE, &h) == ESP_OK) {
+        char key[16];
+        snprintf(key, sizeof(key), "screen%d", s);
+        esp_err_t err = nvs_set_blob(h, key, &screen_configs[s], sizeof(ScreenConfig));
+        nvs_commit(h);
+        nvs_close(h);
+        Serial.printf("[SAVE] screen %d to NVS -> %s\n", s + 1, esp_err_to_name(err));
+    }
+
+    if (SD_MMC.cardType() == CARD_NONE) return true;
+    // SDMMC needs internal RAM for DMA; try again later if it's short
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20 * 1024) {
+        Serial.println("[SAVE] internal RAM low, card write postponed");
+        return false;
+    }
+    if (!SD_MMC.exists("/config")) SD_MMC.mkdir("/config");
+    size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
+    File f = SD_MMC.open("/config/screens.bin.tmp", FILE_WRITE);
+    if (!f) { Serial.println("[SAVE] can't open /config/screens.bin.tmp"); return true; }
+    size_t wrote = f.write((const uint8_t *)screen_configs, total);
+    f.flush();
+    f.close();
+    if (wrote == total) {
+        SD_MMC.remove("/config/screens.bin");
+        SD_MMC.rename("/config/screens.bin.tmp", "/config/screens.bin");
+        Serial.printf("[SAVE] screen %d to /config/screens.bin\n", s + 1);
+    } else {
+        SD_MMC.remove("/config/screens.bin.tmp");
+        Serial.printf("[SAVE] short write to card (%u/%u B), original kept\n", (unsigned)wrote, (unsigned)total);
+    }
+    return true;
+}
+
 void handle_root() {
     int cs = ui_get_current_screen();
     String html = "<html><head>";
@@ -2326,6 +2409,17 @@ void handle_device_page() {
     html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s pause</option>";
     html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s pause</option>";
     html += "</select></div>";
+    // How long a reading can be missing before needles hide and values show "--"
+    {
+        static const uint16_t opts[] = {10, 30, 60, 120, 300, 600, 0};
+        static const char* const names[] = {"10 s", "30 s", "1 min", "2 min", "5 min", "10 min", "Never"};
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout'>";
+        for (int i = 0; i < 7; i++)
+            html += "<option value='" + String(opts[i]) + "'" + String(data_timeout_sec == opts[i] ? " selected" : "") + ">" + names[i] + "</option>";
+        html += "</select></div>";
+        html += "<p style='font-size:0.85em;color:#666;margin:2px 0 10px'>Gauge needles hide and values show -- when a reading hasn't arrived for this long. "
+                "Pick a longer time if some of your data only updates now and then.</p>";
+    }
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -2417,6 +2511,12 @@ void handle_save_device() {
 
         buzzer_mode = bm;
         buzzer_cooldown_sec = bcd;
+        // "No data after" (seconds, 0 = never); only the listed choices
+        if (config_server.hasArg("data_timeout")) {
+            int dt = config_server.arg("data_timeout").toInt();
+            if (dt != 0 && dt != 10 && dt != 30 && dt != 60 && dt != 120 && dt != 300 && dt != 600) dt = DATA_TIMEOUT_DEFAULT_SEC;
+            data_timeout_sec = (uint16_t)dt;
+        }
         // Arm cooldown so first alarm fires after one cooldown period, not immediately.
         // Prevents spurious alarm on 0.00 value when mode is first enabled.
         first_run_buzzer = false;
@@ -2464,6 +2564,8 @@ void handle_save_device() {
 
 // Needle style WebUI handlers
 void handle_needles_page() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -2506,9 +2608,7 @@ void handle_needles_page() {
         int t = screen_configs[screen].display_type;
         String n = String(screen + 1);
         String note;
-        if (t == DISPLAY_TYPE_GAUGE_NUMBER && gauge == 1)
-            note = "Screen " + n + " is a Gauge + Value screen, which has only the top needle.";
-        else if (t == DISPLAY_TYPE_GAUGE && gauge == 1 && !screen_configs[screen].show_bottom)
+        if ((t == DISPLAY_TYPE_GAUGE || t == DISPLAY_TYPE_GAUGE_NUMBER) && gauge == 1 && !screen_configs[screen].show_bottom)
             note = "The bottom gauge is switched off on screen " + n + ", so this needle isn't shown.";
         else if (t != DISPLAY_TYPE_GAUGE && t != DISPLAY_TYPE_GAUGE_NUMBER)
             note = "Screen " + n + " is a " + typeName(screen) + " screen, which doesn't use gauge needles.";
@@ -2542,6 +2642,8 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -2579,6 +2681,33 @@ void handle_save_needles() {
 }
 
 
+// Set once WiFi has connected at start-up. Only then does wifi_keepalive()
+// try to get the connection back; the setup-hotspot fallback is unchanged.
+static bool s_wifi_sta_ok = false;
+
+// Called from loop(). If a working WiFi connection drops (router restarted,
+// out of range), ask the radio to rejoin once a minute until it is back.
+// Without this the display could stay offline until it was restarted.
+void wifi_keepalive() {
+    if (!s_wifi_sta_ok || WiFi.getMode() != WIFI_STA) return;
+    static uint32_t last_try = 0;
+    static bool was_down = false;
+    if (WiFi.status() == WL_CONNECTED) {
+        if (was_down) {
+            was_down = false;
+            Serial.printf("[WiFi] Reconnected, signal %d dBm, IP %s\n",
+                          (int)WiFi.RSSI(), WiFi.localIP().toString().c_str());
+        }
+        return;
+    }
+    uint32_t now = millis();
+    if (!was_down) { was_down = true; last_try = now; Serial.println("[WiFi] Connection lost"); return; }
+    if (now - last_try < 60000) return;
+    last_try = now;
+    Serial.println("[WiFi] Still not connected, trying to rejoin");
+    WiFi.reconnect();
+}
+
 void setup_network() {
     Serial.begin(115200);
     delay(100);
@@ -2615,6 +2744,7 @@ void setup_network() {
     }
     if (WiFi.status() == WL_CONNECTED) {
         // Disable power-save so the radio stays awake between loop() calls.
+        s_wifi_sta_ok = true;
         WiFi.setSleep(false);
         Serial.printf("\nWiFi connected! Signal %d dBm (-50 good, -70 weak, -80 poor)\n", (int)WiFi.RSSI());
         Serial.print("IP: ");
@@ -2645,7 +2775,15 @@ void setup_network() {
     config_server.on("/gauges", handle_gauges_page);
     config_server.on("/gauges/ping", []() {
         g_config_page_last_seen = millis();
-        config_server.send(204);
+        // AIS range per screen (-1 if not AIS), so the page follows the
+        // + / - buttons on the display
+        String j = "{\"ais\":[";
+        for (int s = 0; s < NUM_SCREENS; s++) {
+            if (s) j += ",";
+            j += String(screen_configs[s].display_type == DISPLAY_TYPE_AIS ? (int)screen_configs[s].graph_time_range : -1);
+        }
+        j += "]}";
+        config_server.send(200, "application/json", j);
     });
     config_server.on("/gauges/screen", handle_gauges_screen);
     config_server.on("/gauges/switch", []() {

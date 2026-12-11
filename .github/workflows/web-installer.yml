@@ -44,11 +44,11 @@ jobs:
       matrix:
         include:
           # ota: also publish the app-only update file for the display's own
-          # Firmware Update page (only displays that have that page)
+          # Firmware Update page (all displays have it)
           - { dir: ESP32-S3_Square_Display,              env: waveshare_square,   out: marine-display-square,      ota: true }
           - { dir: ESP32-S3_Square_Display-NMEA,         env: waveshare_square,   out: marine-display-square-nmea, ota: true }
-          - { dir: ESP32-S3_2.8in_IPS_LCD_Round_Display, env: waveshare_28_round, out: marine-display-round-28,    ota: false }
-          - { dir: ESP32-S3_2.1in_IPS_LCD_Round_Display, env: waveshare_21_round, out: marine-display-round-21,    ota: false }
+          - { dir: ESP32-S3_2.8in_IPS_LCD_Round_Display, env: waveshare_28_round, out: marine-display-round-28,    ota: true  }
+          - { dir: ESP32-S3_2.1in_IPS_LCD_Round_Display, env: waveshare_21_round, out: marine-display-round-21,    ota: true  }
           - { dir: ESP32-S3_RLCD_4.2_Display,            env: waveshare_rlcd,     out: marine-display-rlcd-42,     ota: true }
     steps:
       - uses: actions/checkout@v4

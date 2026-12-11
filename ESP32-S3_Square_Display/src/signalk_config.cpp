@@ -1,6 +1,7 @@
 #include "signalk_config.h"
 #include "network_setup.h"
 #include "screen_config_c_api.h"
+#include "ais_display.h"
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <WebSocketsClient.h>
@@ -74,6 +75,7 @@ String g_sensor_descriptions[TOTAL_PARAMS];
 
 // Navigation globals for POSITION/COMPASS display types
 volatile float g_nav_latitude  = NAN;
+volatile uint32_t g_nav_pos_ms = 0;   // millis() when the position last arrived
 volatile float g_nav_longitude = NAN;
 char g_nav_datetime[32]        = {0};
 char g_sk_datetime[32]         = {0};  // SK writes here; RTC sync reads it
@@ -191,6 +193,9 @@ static String build_signalk_url(const String &path) {
     return String("/signalk/v1/api/vessels/self/") + cleaned;
 }
 
+// When each gauge slot's value last arrived (millis() | 1; 0 = never)
+static uint32_t g_sensor_rx_ms[TOTAL_PARAMS] = {0};
+
 // Thread-safe getter for any sensor value
 float get_sensor_value(int index) {
     if (index < 0 || index >= TOTAL_PARAMS) return 0;
@@ -208,6 +213,7 @@ void set_sensor_value(int index, float value) {
     if (index < 0 || index >= TOTAL_PARAMS) return;
     
     if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        g_sensor_rx_ms[index] = millis() | 1;   // arrival time, even if unchanged
         float old = g_sensor_values[index];
         if (old != value) {
             g_sensor_values[index] = value;
@@ -499,6 +505,47 @@ void init_sensor_mutex() {
     }
 }
 
+// Our own vessel's context from the server's hello, e.g.
+// "vessels.urn:mrn:imo:mmsi:232042610". Updates with any other context are
+// other vessels (AIS) and must not touch our own values.
+static String g_sk_self_ctx;
+
+// While an AIS screen is showing, also subscribe to other vessels' position,
+// course, speed and name ("" path). Only once our own context is known, so
+// their updates can be told apart from ours. minPeriod keeps a busy area to
+// one update per value per vessel every 2 s.
+static void enqueue_ais_subscription(int screen_1based) {
+    if (g_sk_self_ctx.length() == 0) return;
+    int s = screen_1based - 1;
+    if (s < 0 || s >= NUM_SCREENS || screen_configs[s].display_type != DISPLAY_TYPE_AIS) return;
+    enqueue_outgoing(String("{\"context\":\"vessels.*\",\"subscribe\":["
+        "{\"path\":\"\",\"period\":0},"
+        "{\"path\":\"navigation.position\",\"period\":0,\"minPeriod\":2000},"
+        "{\"path\":\"navigation.courseOverGroundTrue\",\"period\":0,\"minPeriod\":2000},"
+        "{\"path\":\"navigation.speedOverGround\",\"period\":0,\"minPeriod\":2000}]}"));
+}
+
+// An update for another vessel: pass what the AIS plot uses to it
+static void route_ais_delta(const char* ctx, JsonArray updates) {
+    for (JsonVariant update : updates) {
+        for (JsonVariant val : update["values"].as<JsonArray>()) {
+            const char* path = val["path"] | (const char*)NULL;
+            if (!path) continue;
+            JsonVariant v = val["value"];
+            if (path[0] == '\0') {                       // vessel details
+                if (v.is<JsonObject>()) ais_sk_name(ctx, v["name"] | "", v["mmsi"] | "");
+            } else if (strcmp(path, "navigation.position") == 0) {
+                if (v["latitude"].is<double>() && v["longitude"].is<double>())
+                    ais_sk_position(ctx, v["latitude"].as<double>(), v["longitude"].as<double>());
+            } else if (strcmp(path, "navigation.courseOverGroundTrue") == 0) {
+                if (v.is<double>()) ais_sk_cog(ctx, v.as<double>());
+            } else if (strcmp(path, "navigation.speedOverGround") == 0) {
+                if (v.is<double>()) ais_sk_sog(ctx, v.as<double>());
+            }
+        }
+    }
+}
+
 // WebSocket event handler
 static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
     if (type == WStype_CONNECTED) {
@@ -545,6 +592,21 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
             return;
         }
 
+        // Server hello: note our own context, then add the AIS subscription
+        if (doc["self"].is<const char*>() && !doc["updates"].is<JsonArray>()) {
+            g_sk_self_ctx = doc["self"].as<const char*>();
+            enqueue_ais_subscription(ui_get_current_screen());
+            return;
+        }
+
+        // Another vessel's update (AIS) goes to the AIS plot only
+        const char* ctx = doc["context"] | "";
+        if (ctx[0] && g_sk_self_ctx.length() && strcmp(ctx, "vessels.self") != 0 &&
+            !g_sk_self_ctx.equals(ctx)) {
+            if (doc["updates"].is<JsonArray>()) route_ais_delta(ctx, doc["updates"].as<JsonArray>());
+            return;
+        }
+
         if (doc.containsKey("updates")) {
             JsonArray updates = doc["updates"].as<JsonArray>();
             for (JsonVariant update : updates) {
@@ -553,12 +615,13 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
                 for (JsonVariant val : values) {
                     if (!val.containsKey("path") || !val.containsKey("value")) continue;
                     const char* path = val["path"];
+                    if (!path || path[0] == '\0') continue;   // vessel details (name etc.), not a value
 
                     // navigation.position arrives as a JSON object {latitude,longitude}
                     if (strcmp(path, "navigation.position") == 0) {
                         if (val["value"].is<JsonObject>()) {
                             JsonObject pos = val["value"].as<JsonObject>();
-                            if (pos.containsKey("latitude"))  g_nav_latitude  = pos["latitude"].as<float>();
+                            if (pos.containsKey("latitude"))  { g_nav_latitude = pos["latitude"].as<float>(); g_nav_pos_ms = millis(); }
                             if (pos.containsKey("longitude")) g_nav_longitude = pos["longitude"].as<float>();
                         }
                         continue;
@@ -849,11 +912,15 @@ static std::vector<String> get_active_screen_paths(int screen_1based) {
     // Active screen paths
     merge(get_signalk_paths_for_screen(active_idx));
 
-    // Background graph screens still need data collection
+    // Background graph screens still need data collection, and the anchor
+    // alarm works from any screen, so it always needs the position
     for (int s = 0; s < NUM_SCREENS; s++) {
         if (s == active_idx) continue;
         if (screen_configs[s].display_type == DISPLAY_TYPE_GRAPH) {
             merge(get_signalk_paths_for_screen(s));
+        }
+        if (screen_configs[s].display_type == DISPLAY_TYPE_ANCHOR) {
+            merge(std::vector<String>{ String("navigation.position") });
         }
     }
     return result;
@@ -879,6 +946,7 @@ void subscribe_to_active_screen(int screen_1based) {
     }
     out += "]}";
     enqueue_outgoing(out);
+    enqueue_ais_subscription(screen_1based);
     Serial.printf("[SK] Subscribed to %d paths for screen %d\n", (int)paths.size(), screen_1based);
 }
 
@@ -923,7 +991,38 @@ void refresh_signalk_subscriptions() {
     // from two cores simultaneously is an unprotected race that crashes the device.
     // flush_outgoing() inside signalk_task will drain the queue safely from Core 0.
     enqueue_outgoing(out);
+    enqueue_ais_subscription(active);
 }
 
+// ── No-data detection ───────────────────────────────────────────────────────
+// Gauge needles hide and value screens show "--" when a path has sent nothing
+// for data_timeout_sec (or never has), e.g. the engine is switched off.
+uint16_t data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
 
+// age_ms is UINT32_MAX when the path has never sent anything.
+static bool no_data(uint32_t age_ms) {
+    if (age_ms == UINT32_MAX) return true;
+    return data_timeout_sec != 0 && age_ms > (uint32_t)data_timeout_sec * 1000UL;
+}
 
+float get_live_sensor_value(int index) {
+    if (index < 0 || index >= TOTAL_PARAMS) return NAN;
+    uint32_t t = 0;
+    float val = NAN;
+    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        t = g_sensor_rx_ms[index];
+        val = g_sensor_values[index];
+        xSemaphoreGive(sensor_mutex);
+    }
+    if (no_data(t == 0 ? UINT32_MAX : millis() - t)) return NAN;
+    return val;
+}
+
+float get_live_value_by_path(const String& path) {
+    if (path.length() == 0) return NAN;
+    for (int i = 0; i < TOTAL_PARAMS; i++) {
+        if (signalk_paths[i] == path) return get_live_sensor_value(i);
+    }
+    if (no_data(get_sensor_age_ms_by_path(path))) return NAN;
+    return get_sensor_value_by_path(path);
+}

@@ -8,7 +8,7 @@ extern "C" {
 #include <stdint.h>
 
 // Maximum number of AIS targets to track and render
-#define AIS_MAX_TARGETS 20
+#define AIS_MAX_TARGETS 50
 
 // AIS range presets (nautical miles) — stored in ScreenConfig.graph_time_range
 // (repurposed for AIS when display_type == DISPLAY_TYPE_AIS)
@@ -32,6 +32,9 @@ void ais_display_create(int screen_num);
 // own_hdg: own heading (degrees true) — used for head-up north indicator
 void ais_display_update(int screen_num, float own_lat, float own_lon,
                         float own_cog, float own_sog, float own_hdg);
+
+// Call from loop(): saves a range changed with the + / - buttons.
+void ais_display_poll(void);
 
 // Remove all LVGL objects owned by the AIS display for the given screen.
 void ais_display_destroy(int screen_num);

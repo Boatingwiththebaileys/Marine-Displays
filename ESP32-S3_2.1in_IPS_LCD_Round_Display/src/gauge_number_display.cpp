@@ -155,7 +155,8 @@ void gauge_number_display_update_center(int screen_num, float value, const char*
     
     // Format value text
     char text[64];
-    snprintf(text, sizeof(text), "%.1f", value);
+    if (isnan(value)) strcpy(text, "--");     // no data
+    else snprintf(text, sizeof(text), "%.1f", value);
     
     // Only update if changed
     bool needs_update = false;

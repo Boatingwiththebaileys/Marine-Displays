@@ -12,6 +12,34 @@ extern "C" int ui_get_current_screen(void);
 
 // Extended sensor storage for paths beyond the 10 gauge slots
 static std::map<String, float> extended_sensor_values;
+float get_sensor_value_by_path(const String& path);
+
+// When each path last arrived (millis), so old data shows as missing
+static std::map<String, uint32_t> sensor_rx_times;
+
+static void note_rx_time(const String& path) {
+    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        sensor_rx_times[path] = millis();
+        xSemaphoreGive(sensor_mutex);
+    }
+}
+
+// Milliseconds since the path last arrived; UINT32_MAX if it never has.
+uint32_t get_sensor_age_ms_by_path(const String& path) {
+    uint32_t age = UINT32_MAX;
+    if (path.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_rx_times.find(path);
+        if (it != sensor_rx_times.end()) age = millis() - it->second;
+        xSemaphoreGive(sensor_mutex);
+    }
+    return age;
+}
+
+// Value if it arrived within max_age_ms, else NAN.
+float get_fresh_value_by_path(const String& path, uint32_t max_age_ms) {
+    if (get_sensor_age_ms_by_path(path) > max_age_ms) return NAN;
+    return get_sensor_value_by_path(path);
+}
 static std::map<String, String> extended_sensor_units;
 static std::map<String, String> extended_sensor_descriptions;
 
@@ -103,6 +131,9 @@ static String build_signalk_url(const String &path) {
     return String("/signalk/v1/api/vessels/self/") + cleaned;
 }
 
+// When each gauge slot's value last arrived (millis() | 1; 0 = never)
+static uint32_t g_sensor_rx_ms[TOTAL_PARAMS] = {0};
+
 // Thread-safe getter for any sensor value
 float get_sensor_value(int index) {
     if (index < 0 || index >= TOTAL_PARAMS) return 0;
@@ -120,6 +151,7 @@ void set_sensor_value(int index, float value) {
     if (index < 0 || index >= TOTAL_PARAMS) return;
     
     if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        g_sensor_rx_ms[index] = millis() | 1;   // arrival time, even if unchanged
         float old = g_sensor_values[index];
         if (old != value) {
             g_sensor_values[index] = value;
@@ -239,6 +271,7 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
                     if (!val.containsKey("path") || !val.containsKey("value")) continue;
                     const char* path = val["path"];
                     float value = val["value"].as<float>();
+                    note_rx_time(String(path));
                     bool matched_fixed = false;
                     for (int i = 0; i < TOTAL_PARAMS; i++) {
                         if (signalk_paths[i].length() > 0 && signalk_paths[i].equals(path)) {
@@ -459,5 +492,35 @@ void refresh_signalk_subscriptions() {
     subscribe_to_active_screen(ui_get_current_screen());
 }
 
+// ── No-data detection ───────────────────────────────────────────────────────
+// Gauge needles hide and value screens show "--" when a path has sent nothing
+// for data_timeout_sec (or never has), e.g. the engine is switched off.
+uint16_t data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
 
+// age_ms is UINT32_MAX when the path has never sent anything.
+static bool no_data(uint32_t age_ms) {
+    if (age_ms == UINT32_MAX) return true;
+    return data_timeout_sec != 0 && age_ms > (uint32_t)data_timeout_sec * 1000UL;
+}
 
+float get_live_sensor_value(int index) {
+    if (index < 0 || index >= TOTAL_PARAMS) return NAN;
+    uint32_t t = 0;
+    float val = NAN;
+    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        t = g_sensor_rx_ms[index];
+        val = g_sensor_values[index];
+        xSemaphoreGive(sensor_mutex);
+    }
+    if (no_data(t == 0 ? UINT32_MAX : millis() - t)) return NAN;
+    return val;
+}
+
+float get_live_value_by_path(const String& path) {
+    if (path.length() == 0) return NAN;
+    for (int i = 0; i < TOTAL_PARAMS; i++) {
+        if (signalk_paths[i] == path) return get_live_sensor_value(i);
+    }
+    if (no_data(get_sensor_age_ms_by_path(path))) return NAN;
+    return get_sensor_value_by_path(path);
+}

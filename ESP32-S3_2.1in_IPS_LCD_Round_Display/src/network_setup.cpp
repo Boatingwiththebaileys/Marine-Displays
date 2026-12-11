@@ -242,6 +242,7 @@ void save_preferences() {
         // Persist device settings
         preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
         preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putShort("bright_pos", (int16_t)brightness_slider_pos);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
@@ -353,6 +354,7 @@ void save_preferences() {
                     preferences.putUShort("signalk_port", saved_signalk_port);
                     preferences.putUShort("buzzer_mode", (uint16_t)buzzer_mode);
                     preferences.putUShort("buzzer_cooldown", buzzer_cooldown_sec);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putShort("bright_pos", (int16_t)brightness_slider_pos);
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
@@ -463,6 +465,7 @@ void load_preferences() {
         // Load device settings
         buzzer_mode = (int)preferences.getUShort("buzzer_mode", (uint16_t)buzzer_mode);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cooldown", buzzer_cooldown_sec);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
         // Mark first run so buzzer logic can re-evaluate immediately
         first_run_buzzer = true;
         // Load unified slider position (0-100); migrate from old "brightness" key if needed
@@ -1344,6 +1347,17 @@ void handle_device_page() {
     html += "<option value='30'" + String(buzzer_cooldown_sec==30?" selected":"") + ">30s</option>";
     html += "<option value='60'" + String(buzzer_cooldown_sec==60?" selected":"") + ">60s</option>";
     html += "</select></div>";
+    // How long a reading can be missing before needles hide and values show "--"
+    {
+        static const uint16_t opts[] = {10, 30, 60, 120, 300, 600, 0};
+        static const char* const names[] = {"10 s", "30 s", "1 min", "2 min", "5 min", "10 min", "Never"};
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout'>";
+        for (int i = 0; i < 7; i++)
+            html += "<option value='" + String(opts[i]) + "'" + String(data_timeout_sec == opts[i] ? " selected" : "") + ">" + names[i] + "</option>";
+        html += "</select></div>";
+        html += "<p style='font-size:0.85em;color:#666;margin:2px 0 10px'>Gauge needles hide and values show -- when a reading hasn't arrived for this long. "
+                "Pick a longer time if some of your data only updates now and then.</p>";
+    }
     // Auto-scroll (dropdown matching screen options)
     if (!Touch_Present()) {
         html += "<p style='background:#fff3e0;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px'>"
@@ -1388,6 +1402,12 @@ void handle_save_device() {
 
         buzzer_mode = bm;
         buzzer_cooldown_sec = bcd;
+        // "No data after" (seconds, 0 = never); only the listed choices
+        if (config_server.hasArg("data_timeout")) {
+            int dt = config_server.arg("data_timeout").toInt();
+            if (dt != 0 && dt != 10 && dt != 30 && dt != 60 && dt != 120 && dt != 300 && dt != 600) dt = DATA_TIMEOUT_DEFAULT_SEC;
+            data_timeout_sec = (uint16_t)dt;
+        }
         first_run_buzzer = true;
         Serial.printf("[DEVICE SAVE_POST] buzzer_mode=%d buzzer_cooldown_sec=%u first_run_buzzer=%d auto_scroll=%u brightness=%u\n",
                   buzzer_mode, buzzer_cooldown_sec, (int)first_run_buzzer, (unsigned)auto_scroll_sec, (unsigned)LCD_Backlight);
@@ -1414,6 +1434,8 @@ void handle_save_device() {
 
 // Needle style WebUI handlers
 void handle_needles_page() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -1465,6 +1487,8 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    extern uint32_t g_needle_preview_until;   // show needles even with no data
+    g_needle_preview_until = millis() + 60000;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;

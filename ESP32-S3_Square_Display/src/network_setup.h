@@ -24,6 +24,7 @@ void set_auto_scroll_interval(uint16_t sec);
 
 // Initialize network (WiFi + WebServer) with web UI for configuration
 void setup_network();
+void wifi_keepalive();   // call from loop(): rejoins WiFi if a working connection drops
 
 // Set this flag from any context to request apply_all_screen_visuals() be called
 // safely from loop() on the next iteration, avoiding LVGL access from HTTP handlers.
@@ -68,6 +69,7 @@ std::vector<String> get_all_signalk_paths();
 
 // Load persisted preferences and screen configs (from NVS or SD fallback)
 void load_preferences();
+void save_moved_gnum_alarms();
 
 // Dump loaded `screen_configs` to the log for debugging
 void dump_screen_configs();

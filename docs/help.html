@@ -167,8 +167,9 @@
       <tr><td><b>Needle Styles</b></td><td>Needle colour, width, length and position for gauge screens.</td></tr>
       <tr><td><b>Assets</b></td><td>Upload, download and delete icon images on the SD card.</td></tr>
       <tr><td><b>Network Setup</b></td><td>WiFi, Signal K server, hostname, <b>WiFi wait</b> (how long to look for your WiFi at start-up before switching to the setup hotspot: default 15 seconds, up to 300; the screen is frozen while it looks), and on the NMEA display the data source.</td></tr>
-      <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep and units.</td></tr>
+      <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep, units and <b>No data after</b>.</td></tr>
       <tr><td><b>Firmware Update</b></td><td><b>Check for updates</b> and install them over WiFi, or upload an update file. See <a href="#update">Updating</a>.</td></tr>
+      <tr><td><b>Data Sources</b></td><td>NMEA 2000 display only: every value your display is receiving, and which device it comes from. See <a href="#nmea">NMEA 2000 display</a>.</td></tr>
     </table></div>
   </section>
 
@@ -179,14 +180,14 @@
     <div class="table-wrap"><table>
       <tr><th>Display type</th><th>What it shows</th><th>Square</th><th>Round</th><th>RLCD</th></tr>
       <tr><td>Gauge</td><td>One or two needle gauges over a background, with icons that change colour on alarm</td><td>✓</td><td>✓</td><td>✓</td></tr>
-      <tr><td>Gauge + Value</td><td>Gauge with a large value in the middle (wind-instrument style)</td><td>✓</td><td>✓</td><td></td></tr>
+      <tr><td>Gauge + Value</td><td>Gauge with a large value in the middle (wind-instrument style). On the 4" Square, tick <b>Show Bottom Gauge</b> to add the bottom needle too</td><td>✓</td><td>✓</td><td></td></tr>
       <tr><td>Single Value</td><td>One big value with low/high alarms</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Dual Value / Quad Value</td><td>Two or four values on one screen</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td></td><td></td></tr>
       <tr><td>Graph</td><td>Line or bar chart over 1–30 minutes, with an optional second value</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Compass</td><td>Heading, with extra data fields</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Position</td><td>Latitude/longitude and time</td><td>✓</td><td></td><td>✓</td></tr>
-      <tr><td>AIS</td><td>AIS radar of nearby vessels</td><td>✓</td><td></td><td></td></tr>
+      <tr><td>AIS</td><td>AIS radar of up to 50 nearby vessels, keeping the nearest. Tap <b>+</b> (bottom right) to zoom in and <b>−</b> to zoom out; the new range is saved when you leave the screen and shows on the configuration page</td><td>✓</td><td></td><td></td></tr>
       <tr><td>Anchor Alarm</td><td>Anchor watch with alarm radius</td><td>✓</td><td></td><td></td></tr>
       <tr><td>Attitude</td><td>Heel and pitch (NMEA 2000 display)</td><td>✓</td><td></td><td></td></tr>
     </table></div>
@@ -197,7 +198,7 @@
       <li>They can also show <b>text</b> from Signal K, such as an engine's state ("running") or an autopilot mode. Long text drops to a smaller font so it fits, and is cut short with ".." if it still doesn't.</li>
       <li>The time and date can be shown: on Signal K use <code>navigation.datetime</code>; on NMEA 2000 choose <b>Time (UTC)</b> or <b>Date (UTC)</b>.</li>
       <li>Wind angles show which side the wind is on, e.g. <b>45° P</b> or <b>45° S</b>.</li>
-      <li><b>--</b> means there's no data for that value yet, or the path is wrong.</li>
+      <li><b>--</b> means there's no data for that value: none has arrived yet, the path is wrong, or nothing has arrived for the <a href="#device">No data after</a> time. Gauge needles disappear in the same cases.</li>
     </ul>
     <h3 id="wind">Wind screen (4" Square)</h3>
     <p>A full wind instrument on one screen, for both the Signal K and NMEA 2000 displays:</p>
@@ -206,8 +207,23 @@
       <li>Across the top: apparent wind angle (<b>AWA</b>) on the left, apparent wind speed (<b>AWS</b>) in the middle and true wind angle (<b>TWA</b>) on the right. Angles show the side in colour: red <b>P</b> for port, green <b>S</b> for starboard.</li>
       <li>Underneath: true wind speed (<b>TWS</b>) bottom-left and true wind direction (<b>TWD</b>, with M or T for magnetic or true) bottom-right.</li>
       <li>If your network doesn't send true wind, your display works it out from boat speed, heading and GPS, and shows a <b>calc</b> tag next to it.</li>
+      <li><b>Drift</b> (the current) shows in the middle of the boat, with a teal arrow pointing the way the current is pushing you. If your network doesn't send set and drift, your display works them out from heading, speed through the water, and GPS speed and course over ground; it needs all four, or it shows --. The arrow is hidden below about 0.1 kn.</li>
       <li>The two bottom values can show anything else instead, such as depth and speed: enter a path for <b>Bottom-Left</b> or <b>Bottom-Right</b> in the Wind settings. Leave them empty for TWS and TWD.</li>
       <li>On Signal K it uses <code>environment.wind.angleApparent</code> and <code>environment.wind.speedApparent</code>, so no paths need entering. Missing or out-of-date data shows --.</li>
+    </ul>
+    <h3 id="anchor">Anchor Alarm screen (4" Square)</h3>
+    <p>Shows your boat and its track around the anchor, with the alarm circle. It needs a GPS position.</p>
+    <ul>
+      <li>Until you set the anchor, it sits (dimmed) on the boat.</li>
+      <li><b>Drop Here</b> sets the anchor where the boat is now. The button turns green and stays as <b>Anchor Set</b>, or shows red <b>No GPS</b> for a moment if there's no position yet.</li>
+      <li><b>Anchor Set:</b> tap it to lift the anchor. This clears the anchor, turns the alarm off and clears the track.</li>
+      <li><b>Track:</b> the line shows where the boat has been since the anchor was set (brighter for the last 10 minutes). The <b>Track</b> button at the bottom left clears it and resets Max.</li>
+      <li><b>−</b> and <b>+</b> change the alarm radius in 5 m steps (10 to 95 m).</li>
+      <li><b>Moving the anchor:</b> the arrows move it 10% of the radius per press. The new spot flashes with its new circle, and the middle button turns into a green <b>✓</b>: press it to place the anchor there. If you don't press ✓ within 10 seconds, the anchor stays where it was. When you're not moving it, the middle button (home) starts a move to the boat's position.</li>
+      <li><b>ALARM ON</b> turns the alarm on. It works on <b>any screen</b>, not just this one, and whatever the Buzzer setting is. While the boat is outside the circle it beeps every 5 seconds and a red <b>ANCHOR ALARM</b> message shows the distance at the top of the screen.</li>
+      <li><b>No GPS:</b> if no position arrives for 10 seconds while the alarm is on, it beeps and shows <b>ANCHOR ALARM: NO GPS</b>.</li>
+      <li><b>Bad GPS positions</b> are ignored: a position that jumps further than the boat could have moved only counts if it holds for 5 seconds, so a glitch doesn't set off the alarm.</li>
+      <li>The anchor, radius and alarm are kept when your display is turned off.</li>
     </ul>
     <div class="warn"><b>Gauge and Gauge + Value need a background, so an SD card</b>These display types draw the needle over a background image (the dial face), which is loaded from the SD card. Without a card and a background in <code>/assets</code>, the screen won't show a usable gauge. See <a href="#sd">SD card, icons and backgrounds</a>; the example assets folder on GitHub has ready-made backgrounds.</div>
     <div class="tip"><b>Tip: one job per screen</b>Put the things you glance at most (depth, speed, wind) on screen 1, and engine data together on one screen. Use Dual or Quad when you need several values at once, and a big Single Value display for anything you read from across the cockpit.</div>
@@ -263,6 +279,7 @@
       <li><b>Per-screen</b>: only the screen being shown can sound it.</li>
     </ul>
     <p><b>Buzzer cooldown</b> sets how long it waits between beeps: constant, or a 5–60 second pause.</p>
+    <p>An alarm only sounds while its value has data. If the data stops (see <a href="#device">No data after</a>), the alarm stops too.</p>
     <div class="tip"><b>Tip</b>Use white or light-grey PNG icons. The zone colours are applied to the icon, so a white icon shows green, amber and red clearly.</div>
   </section>
 
@@ -303,6 +320,7 @@
       <li><b>Brightness</b>: turn it down at night to protect night vision.</li>
       <li><b>Screen sleep</b> (Square): always on, or off after 1–30 minutes.</li>
       <li><b>Auto-scroll</b>: off, or move to the next screen every 5–60 seconds.</li>
+      <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual, Quad and Gauge + Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
       <li><b>Units</b>: how Single, Dual and Quad Value displays show values:</li>
     </ul>
     <div class="table-wrap"><table>
@@ -324,6 +342,20 @@
       <li><b>Network Setup</b> shows a live count of NMEA 2000 messages received, which is a quick check that the bus is connected.</li>
       <li>The display only listens; it never sends anything onto the NMEA 2000 bus.</li>
       <li><b>Time (UTC)</b> and <b>Date (UTC)</b> come from your GPS (PGN 126992 or 129029).</li>
+    </ul>
+    <h3>What's on your network</h3>
+    <p>When you choose a field for a screen, the list shows what your display has heard on the network:</p>
+    <ul>
+      <li>Fields it is receiving are at the top under <b>✓ On your network</b>, each with a ✓. Everything else is below under <b>Not heard yet</b>, so you can still set up a screen before your display is on the boat.</li>
+      <li>Under each choice a line says <b style="color:#1a7f37">✓ On your network</b> or <b style="color:#b26a00">⚠ Not heard on your network yet</b>.</li>
+      <li>The list covers what has arrived since your display started. If a device was switched on later, reload the page.</li>
+    </ul>
+    <p>The <b>Data Sources</b> page (on the home page) lists every value your display is receiving, with the device it comes from, its instance and when it was last heard.</p>
+    <h3>Two engines, tanks, batteries or GPSs</h3>
+    <ul>
+      <li><b>Second engine, tank or battery bank</b> (instance 1): choose the fields ending in <b>2</b>, for example <b>Engine 2 RPM</b>, <b>Fuel Level 2</b> or <b>Battery 2 SOC</b>. The normal fields show instance 0.</li>
+      <li>If you only have one and it is set to instance 1, it shows in both the normal field and the <b>2</b> field.</li>
+      <li><b>Two of the same device</b> (two GPSs, two depth sounders): each value follows one device, the one with the lowest instance and then the lowest address. If that device goes quiet for 10 seconds, your display moves to the other one, and goes back when the first returns. Data Sources shows which device is in use.</li>
     </ul>
     <h3>Data from a WiFi gateway</h3>
     <p>Instead of a cable to the NMEA 2000 bus, your display can take the same data from a WiFi gateway (Yacht Devices, Actisense or SeaSmart). Both are set on the <b>Network Setup</b> page:</p>
@@ -347,7 +379,7 @@
         <a href="https://github.com/Boatingwiththebaileys/Marine-Displays/releases">GitHub releases</a> beforehand. It's the one whose name starts with <code>ota-</code>, for example
         <code>ota-marine-display-square.bin</code>.</li>
     </ul>
-    <div class="tip"><b>Round displays</b>The 2.8" and 2.1" Round displays have the Firmware Update page from version 1.1.1. Update them once over USB with the installer; after that they can update over WiFi too.</div>
+    <div class="tip"><b>Round displays</b>The 2.8" and 2.1" Round displays have the Firmware Update page from version 1.1.1. Update them once over USB with the installer; after that they can update over WiFi with <b>Check for updates</b>. Update files for uploading by hand (<code>ota-marine-display-round-…</code>) are on the releases from 1.1.3.</div>
     <div class="tip"><b>Going back to an older version</b>Check for updates also offers older versions, with a warning. Older firmware may not understand settings saved by a newer version, so check your screens afterwards.</div>
     <div class="warn"><b>Use the ota- file on the Firmware Update page</b>The files without <code>ota-</code> are complete images for a fresh install over USB (flashing one by hand with esptool replaces the display's saved settings; the installer doesn't). The Firmware Update page refuses them, and refuses firmware meant for a different display model, so nothing is changed if you pick the wrong file.</div>
     <h3>Backups</h3>
@@ -375,7 +407,8 @@
       <tr><td>Screen too dark to read</td><td>Tap the screen 5 times quickly to return to full brightness (touchscreen displays).</td></tr>
       <tr><td>Forgot the display's address</td><td>Swipe down on the screen to see the IP address, or try <code>http://<i>hostname</i>.local</code>.</td></tr>
       <tr><td>NMEA 2000 display shows "No data"</td><td>Check the NMEA 2000 connection and that the network is powered.</td></tr>
-      <tr><td>A value shows --</td><td>No data has arrived for it. Check the path (Signal K) or field (NMEA 2000), and that the data is on your network.</td></tr>
+      <tr><td>A value shows --</td><td>No data has arrived for it, or nothing new has arrived for the <a href="#device">No data after</a> time. Check the path (Signal K) or field (NMEA 2000), and that the data is on your network.</td></tr>
+      <tr><td>A gauge needle keeps disappearing and coming back</td><td>That value only updates now and then, less often than the <a href="#device">No data after</a> time. Choose a longer time on Device Settings (for example 5 minutes for data that arrives about once a minute), or Never.</td></tr>
       <tr><td>Screens show nothing, or the wrong screen type, after switching between Signal K and NMEA 2000 firmware</td><td>The screens were saved by the other firmware. Install again with <b>Erase device</b> ticked, delete the <code>config</code> folder from the card, and set up WiFi and the screens again. See <a href="#update">Backups</a>.</td></tr>
     </table></div>
     <p>Still stuck? <a href="https://github.com/Boatingwiththebaileys/Marine-Displays/issues">Open an issue on GitHub</a>, saying which display you have and what you've tried.</p>

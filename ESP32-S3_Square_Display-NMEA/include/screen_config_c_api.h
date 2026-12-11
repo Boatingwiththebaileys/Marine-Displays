@@ -121,4 +121,14 @@ extern ScreenConfig* screen_configs;
 }
 #endif
 
+// Gauge + Value centre value alarms. They use the zone 0 slots, which the
+// gauges don't use (gauge zones are 1-4). Before 1.1.3 they were kept in
+// the bottom gauge's zones 1 and 2; load_preferences() moves them once and
+// marks the screen with GNUM_ALARMS_MARK in color[1][0].
+#define GNUM_LOW_THRESH(c)  ((c).min[0][0])
+#define GNUM_LOW_ON(c)      ((c).buzzer[0][0])
+#define GNUM_HIGH_THRESH(c) ((c).max[0][0])
+#define GNUM_HIGH_ON(c)     ((c).buzzer[1][0])
+#define GNUM_ALARMS_MARK    "gnum2"
+
 #endif // SCREEN_CONFIG_C_API_H

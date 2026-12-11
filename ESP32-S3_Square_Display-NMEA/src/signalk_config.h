@@ -17,6 +17,7 @@ extern float g_sensor_values[TOTAL_PARAMS];
 
 // Navigation globals (for COMPASS / POSITION display types)
 extern volatile float g_nav_latitude;
+extern volatile uint32_t g_nav_pos_ms;   // millis() when the position last arrived (0 = never)
 extern volatile float g_nav_longitude;
 extern char g_nav_datetime[32];
 extern char g_sk_datetime[32];
@@ -51,6 +52,16 @@ enum ParamIndex {
 
 // Sensor value getters/setters (thread-safe)
 float get_sensor_value(int index);
+
+// "No data after" (Device Settings): a path that has sent nothing for this
+// many seconds counts as no data, so gauge needles hide and value screens show
+// "--" until it arrives again. 0 = never (only paths that have never sent).
+extern uint16_t data_timeout_sec;
+#define DATA_TIMEOUT_DEFAULT_SEC 120
+// Gauge slot value, or NAN if it has no data (see data_timeout_sec).
+float get_live_sensor_value(int index);
+// Value for any path, or NAN if it has no data (see data_timeout_sec).
+float get_live_value_by_path(const String& path);
 void set_sensor_value(int index, float value);
 
 // Metadata getters (thread-safe)

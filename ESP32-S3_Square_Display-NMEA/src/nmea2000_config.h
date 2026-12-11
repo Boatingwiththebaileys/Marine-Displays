@@ -184,6 +184,26 @@ enum N2kField : uint16_t {
     N2K_CURRENT_SET            = 142,
     N2K_CURRENT_DRIFT          = 143,
 
+    // ── Second tank / bank / engine (instance 1 of the same PGN) ────
+    // Instance 0 and 2+ share the first field (lowest instance shown).
+    N2K_FUEL2_LEVEL            = 150,
+    N2K_FUEL2_CAPACITY         = 151,
+    N2K_FRESHWATER2_LEVEL      = 152,
+    N2K_FRESHWATER2_CAPACITY   = 153,
+    N2K_WASTEWATER2_LEVEL      = 154,
+    N2K_BLACKWATER2_LEVEL      = 155,
+    N2K_BATTERY2_SOC           = 156,
+    N2K_BATTERY2_TIME_REMAIN   = 157,
+    N2K_BATTERY2_TEMPERATURE   = 158,
+    N2K_ENGINE2_BOOST          = 159,
+    N2K_ENGINE2_TILT_TRIM      = 160,
+    N2K_ENGINE2_LOAD           = 161,
+    N2K_ENGINE2_TORQUE         = 162,
+    N2K_TRANS2_GEAR            = 163,
+    N2K_TRANS2_OIL_PRESSURE    = 164,
+    N2K_TRANS2_OIL_TEMP        = 165,
+    N2K_TRIP2_FUEL_USED        = 166,
+
     N2K_FIELD_COUNT            // sentinel
 };
 
@@ -205,5 +225,9 @@ N2kField n2k_field_from_stored(const String& stored);
 
 // 1 if the last heading (PGN 127250) was true, 0 if magnetic.
 extern volatile int g_n2k_heading_true;
+
+// JSON list of the fields heard so far: which source address and instance
+// each one follows, and its value (for /n2k-sources)
+String n2k_sources_json();
 
 #endif // NMEA2000_CONFIG_H
