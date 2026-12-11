@@ -128,12 +128,13 @@
       Installing takes about a minute.
       When <b>updating</b> a screen that's already set up, leave <b>Erase device</b> unticked to keep your settings.</p>
     <div class="whatsnew small">
-      <p style="margin:14px 0 6px"><b>What's new in 1.1.2</b> (<a href="help.html">help guide</a> has the details):</p>
+      <p style="margin:14px 0 6px"><b>What's new in 1.1.3</b> (<a href="help.html">help guide</a> has the details):</p>
       <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Missing data:</b> a gauge needle disappears, and Single, Dual and Quad Value screens show <b>--</b>, when a reading hasn't arrived for a while, e.g. after the engine is switched off. Choose how long with the new <b>No data after</b> option on Device Settings (2 minutes unless you change it, or Never). Gauges no longer show made-up readings before any data arrives.</li>
-        <li><b>Alarms:</b> the buzzer no longer sounds for a value that has no data, and alarm beeps no longer turn into a solid tone when the display is busy.</li>
-        <li><b>4" Square:</b> the Wind screen's pointers glide smoothly and update more often, more free memory for steadier running, swiping works on Graph screens, and the display reconnects to WiFi if the connection drops.</li>
-        <li>The display no longer slows down when it's plugged into a computer's USB port without the serial log open.</li>
+        <li><b>Anchor Alarm</b> (4" Square): the alarm now works on <b>any screen</b> and sounds whatever the Buzzer setting is, with a red banner showing the distance. It also warns if the GPS position is lost, and ignores the odd bad GPS position. <b>Drop Here</b> turns into <b>Anchor Set</b> (tap it again to lift the anchor), the arrow buttons are bigger and the new spot flashes until you place it with the green tick. The track line starts when you drop the anchor, the new <b>Track</b> button clears it, and the screen no longer shakes.</li>
+        <li><b>AIS screen</b> (4" Square): no more sideways shake, <b>+</b> and <b>−</b> buttons to zoom, up to 50 targets with the nearest 10 named, and on Signal K targets arrive straight away and move as they update.</li>
+        <li><b>Gauge + Value</b> (4" Square): tick <b>Show Bottom Gauge</b> to add the bottom needle. Fixes the centre value's alarms being reset when the bottom gauge was ticked.</li>
+        <li><b>NMEA 2000:</b> with two of the same device (two GPSs, engines or tanks) each value now sticks to one of them, and a new <b>Data Sources</b> page shows which device each value comes from. New fields for a second fuel and water tank, engine, gearbox and battery bank, and the field lists show which ones are on your network.</li>
+        <li><b>Round displays:</b> update files for the Firmware Update page are now on the releases too.</li>
       </ul>
       <p style="margin:8px 0 0"><b>NMEA 2000 gauges:</b> if you set up a rev counter or tank <b>Gauge</b> on 1.1.0, change its calibration values after updating.
         RPM is now in revolutions per second (3000 RPM = <code>50</code>, so divide by 60) and tank levels are 0 to 1 (half full = <code>0.5</code>, so divide by 100), the same as Signal K.</p>
