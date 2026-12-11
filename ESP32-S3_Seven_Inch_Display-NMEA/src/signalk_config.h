@@ -12,9 +12,6 @@
 #define PARAMS_PER_SCREEN 2
 #define TOTAL_PARAMS (NUM_SCREENS * PARAMS_PER_SCREEN)  // 10 total
 
-// Global array to hold all sensor values (10 parameters)
-extern float g_sensor_values[TOTAL_PARAMS];
-
 // Navigation globals (for COMPASS / POSITION display types)
 extern volatile float g_nav_latitude;
 extern volatile float g_nav_longitude;
@@ -22,10 +19,6 @@ extern volatile uint32_t g_nav_pos_ms;   // millis() when it last arrived, 0 = n
 extern char g_nav_datetime[32];
 extern char g_sk_datetime[32];
 extern SemaphoreHandle_t sensor_mutex;
-
-// Metadata storage for each parameter
-extern String g_sensor_units[TOTAL_PARAMS];       // e.g., "rpm", "K", "Pa"
-extern String g_sensor_descriptions[TOTAL_PARAMS]; // e.g., "Engine RPM", "Coolant Temperature"
 
 // Parameter indices for each screen
 enum ParamIndex {
@@ -50,24 +43,29 @@ enum ParamIndex {
     SCREEN5_COOLANT_TEMP = 9
 };
 
-// Sensor value getters/setters (thread-safe)
-float get_sensor_value(int index);
-void set_sensor_value(int index, float value);
+// Values are stored by data field (data_route_value in nmea2000_config.h), so
+// a field has one value, unit and description wherever it's shown.
 
-// Metadata getters (thread-safe)
-String get_sensor_unit(int index);
-String get_sensor_description(int index);
-void set_sensor_metadata(int index, const char* unit, const char* description);
-
-// Path-based access (for number and dual displays that may use non-gauge paths)
+// "No data after" (Device Setup): a field that has sent nothing for this many
+// seconds counts as no data, so gauge needles hide and values show "--" until
+// it arrives again. 0 = never (only fields that have never been heard).
+extern uint16_t data_timeout_sec;
+#define DATA_TIMEOUT_DEFAULT_SEC 120
+#define DATA_TIMEOUT_MAX_SEC     3600
+// True if something that arrived at rx_ms (millis, 0 = never) still counts
+bool data_is_live(uint32_t rx_ms);
+// A field's value, or NAN if it has no data (see data_timeout_sec)
+float get_live_value_by_path(const String& path);
+// The same for a gauge (ParamIndex): the field chosen for it
+float get_live_sensor_value(int index);
+// The last value however old, or NAN if never heard
 float get_sensor_value_by_path(const String& path);
 // Text value for a path (e.g. "motoring", or the time). desc: description
 // to use instead of the usual one ("" = keep it). False if it is a number.
 bool get_sensor_text_by_path(const String& path, String& text, String& desc);
 // Wind angle as "45° P" / "45° S" for the value screens; false if not a wind angle.
 bool wind_angle_text(const String& path, String& text);
-void  set_sensor_value_by_path(const String& path, float value);   // core 1 only: scans the gauge path Strings
-void  set_extended_sensor_value(const String& path, float value);  // any core: extended map only
+void  set_extended_sensor_value(const String& path, float value);  // any core
 // Milliseconds since the path last arrived (UINT32_MAX = never), and the value
 // only if it arrived within max_age_ms (else NAN).
 uint32_t get_sensor_age_ms_by_path(const String& path);
@@ -79,16 +77,8 @@ uint32_t get_sensor_rx_ms_by_path(const String& path);
 void mark_sensor_arrived(const String& path);
 // {"30":0,"43":12}: seconds since each data field heard so far last arrived
 String field_ages_json();
-void  set_sensor_unit_by_path(const String& path, const String& unit);
-void  set_sensor_description_by_path(const String& path, const String& desc);
 String get_sensor_unit_by_path(const String& path);
 String get_sensor_description_by_path(const String& path);
-
-// Backward compatibility helpers
-inline float get_frequency_hz() { return get_sensor_value(SCREEN1_RPM); }
-inline float get_temperature_k() { return get_sensor_value(SCREEN1_COOLANT_TEMP); }
-inline void set_frequency_hz(float hz) { set_sensor_value(SCREEN1_RPM, hz); }
-inline void set_temperature_k(float temp) { set_sensor_value(SCREEN1_COOLANT_TEMP, temp); }
 
 // Mutex initialization
 void init_sensor_mutex();

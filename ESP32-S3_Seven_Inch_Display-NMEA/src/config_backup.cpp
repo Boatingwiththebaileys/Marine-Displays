@@ -9,6 +9,7 @@
 #include "nmea0183.h"
 #include "imu_calibration.h"        // imu_cal_clear_all
 #include "unit_convert.h"           // UnitSystem
+#include "signalk_config.h"         // data_timeout_sec
 #include "version.h"                // FW_VERSION
 #include <WebServer.h>
 #include <Preferences.h>
@@ -275,6 +276,7 @@ static void build_export(JsonDocument& doc, bool with_password) {
         dev["brightness_level"] = lv > 3 ? 0 : lv;     // 0 Normal, 1 Dim, 2 Night, 3 Night+
     }
     dev["auto_scroll_s"] = auto_scroll_sec;
+    dev["no_data_after_s"] = data_timeout_sec;        // 0 = never
     dev["screen_off_min"] = screen_off_timeout_min;
     dev["rotate_180"] = display_rotate_180;
     dev["unit_system"] = (int)unit_system;
@@ -366,7 +368,7 @@ struct Staging {
     String gauge_paths[NUM_SCREENS * 2];
     NeedleStyle needles[NUM_SCREENS][2];
     // device
-    int buzzer_mode; uint16_t buzzer_cooldown, auto_scroll, screen_off;
+    int buzzer_mode; uint16_t buzzer_cooldown, auto_scroll, screen_off, data_timeout;
     uint8_t brightness, brightness_level, unit_system;
     bool rotate;
     String own_mmsi;
@@ -823,6 +825,7 @@ static void staging_from_current(Staging& st) {
     st.buzzer_mode = buzzer_mode;
     st.buzzer_cooldown = buzzer_cooldown_sec;
     st.auto_scroll = auto_scroll_sec;
+    st.data_timeout = data_timeout_sec;
     st.screen_off = screen_off_timeout_min;
     st.brightness = LCD_Backlight;
     {
@@ -894,6 +897,7 @@ static bool read_file(JsonDocument& doc, Staging& st, Reader& r, String* why) {
         RD_I(r, sec, "brightness_percent", w, st.brightness, 0, 100);
         RD_I(r, sec, "brightness_level", w, st.brightness_level, 0, 3);
         RD_I(r, sec, "auto_scroll_s", w, st.auto_scroll, 0, 3600);
+        RD_I(r, sec, "no_data_after_s", w, st.data_timeout, 0, DATA_TIMEOUT_MAX_SEC);
         RD_I(r, sec, "screen_off_min", w, st.screen_off, 0, 1440);
         rd_bool(r, sec, "rotate_180", w, st.rotate);
         RD_I(r, sec, "unit_system", w, st.unit_system, 0, UNIT_SYSTEM_COUNT - 1);
@@ -1077,6 +1081,7 @@ static void save_staging(const Staging& st, std::vector<String>& notes) {
             p.putUShort("brightness", st.brightness);
             p.putUChar("brightness_lv", st.brightness_level);
             p.putUShort("auto_scroll", st.auto_scroll);
+            p.putUShort("data_timeout", st.data_timeout);
             p.putUShort("screen_off_tmout", st.screen_off);
             p.putBool("rotate_180", st.rotate);
             p.putUShort("unit_system", st.unit_system);

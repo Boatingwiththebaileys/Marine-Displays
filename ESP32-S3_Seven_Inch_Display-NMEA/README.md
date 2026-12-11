@@ -45,6 +45,7 @@ Differences from the 4 inch board:
 
 - **Backup page** (`/backup`) a new web page is added to save settings to/from a JSON file
 - **Field choices show what's arriving** — fields the display has received are listed first with a ✓, and a line under each choice says whether it's arriving now (green), or not heard yet or stopped (amber).
+- **No data is shown as no data** — when a field stops arriving its gauge needle hides and its value shows `--`, after the time set by *No data after* on Device Setup (2 minutes unless changed). Compass, attitude, wind and dials do so after 5 seconds. A needle no longer rests at a made-up value when nothing has ever been received.
 - **Field display** — every field now has user-settings for the display label, and decimal places
 - **Rotate 180°** — added to the Device Settings page for upside-down mounting
 - **Settings are harmonized** — Screen settings saved to the SD card are copied to NVS once the settings page closes, so the display boots with the right settings even without the card.
@@ -54,6 +55,7 @@ Differences from the 4 inch board:
 
 - **Anchor alarm** — works from any screen and after a restart, warns if the GPS stops, and ignores stray GPS fixes.
 - **AIS** — keeps the nearest 50 vessels (it stopped at the first 20 heard) and drops those not heard from for 10 minutes.
+- **Number screen** — no longer loses its unit and label when the same field is also chosen for a gauge.
 - **Saving Network Setup** — no longer blanks the Signal K server.
 - **USB uploads no longer overwrite part of NVS** — The Arduino framework writes `boot_app0.bin` at 0xe000, which is inside NVS with these partition tables. The same fix for the other five displays is offered upstream as a separate pull request.
 - **Removed unused code**: the Waveshare demo panel, battery and WiFi-test drivers, and the QMI8658 IMU driver (the 7" board has no QMI8658). Flash use fell by 13 KB.

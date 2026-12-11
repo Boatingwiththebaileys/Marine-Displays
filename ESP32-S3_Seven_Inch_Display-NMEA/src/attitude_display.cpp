@@ -60,6 +60,7 @@ static lv_obj_t* a_arc_tick[NUM_SCREENS][NUM_ARC_TICKS];
 static lv_obj_t* a_arc_lbl[NUM_SCREENS][NUM_ARC_TICKS]; // labels
 
 static bool a_created[NUM_SCREENS] = {};
+static lv_obj_t* a_no_data[NUM_SCREENS];
 static bool a_drawn[NUM_SCREENS] = {};      // drawn since created (see attitude_display_update)
 
 // ── Helper: get parent screen object ─────────────────────────────────
@@ -138,8 +139,8 @@ float attitude_level_offset_for(const char* path) {
 
 void attitude_calibrate_level(void) {
     // Snapshot the current N2K pitch/roll as the "level" reference
-    float n2k_pitch = get_sensor_value_by_path(String((int)N2K_PITCH));  // radians
-    float n2k_roll  = get_sensor_value_by_path(String((int)N2K_ROLL));   // radians
+    float n2k_pitch = get_live_value_by_path(String((int)N2K_PITCH));  // radians
+    float n2k_roll  = get_live_value_by_path(String((int)N2K_ROLL));   // radians
     attitude_set_level_from(isnan(n2k_pitch) ? 0.0f : n2k_pitch * 180.0f / M_PI,
                             isnan(n2k_roll)  ? 0.0f : n2k_roll  * 180.0f / M_PI,
                             String((int)N2K_PITCH).c_str(), String((int)N2K_ROLL).c_str());
@@ -156,17 +157,6 @@ void attitude_clear_calibration(void) {
         prefs.end();
     }
     Serial.println("[ATTITUDE] Level cleared — using raw N2K data");
-}
-
-void attitude_imu_read(float *pitch_deg, float *roll_deg, float *yaw_rate_dps) {
-    // Read attitude from NMEA 2000 PGN 127257 (heel/pitch sensor or autopilot/MFD)
-    float n2k_pitch = get_sensor_value_by_path(String((int)N2K_PITCH));  // radians
-    float n2k_roll  = get_sensor_value_by_path(String((int)N2K_ROLL));   // radians
-    float n2k_yaw   = get_sensor_value_by_path(String((int)N2K_YAW));    // radians
-    // Apply calibration offsets (set via "Set Level", cleared via "Clear Level")
-    *pitch_deg    = (isnan(n2k_pitch) ? 0.0f : n2k_pitch * 180.0f / M_PI) - g_cal_pitch;
-    *roll_deg     = (isnan(n2k_roll)  ? 0.0f : n2k_roll  * 180.0f / M_PI) - g_cal_roll;
-    *yaw_rate_dps = isnan(n2k_yaw)    ? 0.0f : n2k_yaw   * 180.0f / M_PI;
 }
 
 // ── LVGL display creation ────────────────────────────────────────────
@@ -294,6 +284,17 @@ void attitude_display_create(int n) {
     lv_label_set_text(a_yaw_txt[n], "ROT: ---");
     lv_obj_align(a_yaw_txt[n], LV_ALIGN_BOTTOM_MID, 0, -20);
 
+    // Shown while pitch or roll isn't arriving
+    a_no_data[n] = lv_label_create(a_bg[n]);
+    lv_obj_set_style_text_font(a_no_data[n], &inter_24, 0);
+    lv_obj_set_style_text_color(a_no_data[n], lv_color_make(255, 176, 0), 0);
+    lv_obj_set_style_bg_color(a_no_data[n], lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(a_no_data[n], LV_OPA_80, 0);
+    lv_obj_set_style_pad_all(a_no_data[n], 10, 0);
+    lv_label_set_text(a_no_data[n], "");
+    lv_obj_align(a_no_data[n], LV_ALIGN_CENTER, 0, 60);
+    lv_obj_add_flag(a_no_data[n], LV_OBJ_FLAG_HIDDEN);
+
     a_created[n] = true;
     a_drawn[n] = false;
     Serial.printf("[ATTITUDE] Created on screen %d\n", n);
@@ -306,10 +307,24 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
 
     // Nothing to redraw if nothing has visibly changed (called every 100 ms)
     static float last_p[NUM_SCREENS], last_r[NUM_SCREENS], last_y[NUM_SCREENS];
-    if (a_drawn[n] && fabsf(pitch_deg - last_p[n]) < 0.05f && fabsf(roll_deg - last_r[n]) < 0.05f &&
-        fabsf(yaw_rate_dps - last_y[n]) < 0.01f) return;
+    auto same = [](float a, float b, float tol) { return (isnan(a) && isnan(b)) || fabsf(a - b) < tol; };
+    if (a_drawn[n] && same(pitch_deg, last_p[n], 0.05f) && same(roll_deg, last_r[n], 0.05f) &&
+        same(yaw_rate_dps, last_y[n], 0.01f)) return;
     a_drawn[n] = true;
     last_p[n] = pitch_deg; last_r[n] = roll_deg; last_y[n] = yaw_rate_dps;
+
+    // No data: the horizon goes level, with a message over it (a level horizon
+    // alone would look like a level boat) and "---" in the readouts
+    const bool no_pitch = isnan(pitch_deg), no_roll = isnan(roll_deg), no_rot = isnan(yaw_rate_dps);
+    if (no_pitch) pitch_deg = 0.0f;
+    if (no_roll) roll_deg = 0.0f;
+    if (no_pitch || no_roll) {
+        lv_label_set_text(a_no_data[n], no_pitch && no_roll ? "NO PITCH OR ROLL DATA"
+                                        : no_pitch ? "NO PITCH DATA" : "NO ROLL DATA");
+        lv_obj_clear_flag(a_no_data[n], LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(a_no_data[n], LV_OBJ_FLAG_HIDDEN);
+    }
 
     // Clamp for display sanity
     if (pitch_deg > 60.0f)  pitch_deg = 60.0f;
@@ -415,19 +430,22 @@ void attitude_display_update(int n, float pitch_deg, float roll_deg, float yaw_r
         const char* l_trim = get_custom_label(n, 0); if (!l_trim[0]) l_trim = "Trim";
         const char* l_heel = get_custom_label(n, 1); if (!l_heel[0]) l_heel = "Heel";
         const char* l_rot  = get_custom_label(n, 2); if (!l_rot[0])  l_rot  = "ROT";
-        snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_trim, pitch_deg, p_dir);
+        if (no_pitch) snprintf(buf, sizeof(buf), "%s: ---", l_trim);
+        else snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_trim, pitch_deg, p_dir);
         lv_label_set_text(a_pitch_txt[n], buf);
         lv_obj_align(a_pitch_txt[n], LV_ALIGN_BOTTOM_LEFT, 20, -50);
 
         const char* r_dir = (roll_deg >= 0) ? "Stbd" : "Port";
-        snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_heel, roll_deg, r_dir);
+        if (no_roll) snprintf(buf, sizeof(buf), "%s: ---", l_heel);
+        else snprintf(buf, sizeof(buf), "%s:%+.1f\xC2\xB0 %s", l_heel, roll_deg, r_dir);
         lv_label_set_text(a_roll_txt[n], buf);
         lv_obj_align(a_roll_txt[n], LV_ALIGN_BOTTOM_RIGHT, -20, -50);
 
         // Rate of turn in °/min for marine convention
         float rot_deg_min = yaw_rate_dps * 60.0f;
         const char* rot_dir = (rot_deg_min >= 0) ? "S" : "P"; // Stbd / Port
-        snprintf(buf, sizeof(buf), "%s: %.0f\xC2\xB0/m %s", l_rot, fabsf(rot_deg_min), rot_dir);
+        if (no_rot) snprintf(buf, sizeof(buf), "%s: ---", l_rot);
+        else snprintf(buf, sizeof(buf), "%s: %.0f\xC2\xB0/m %s", l_rot, fabsf(rot_deg_min), rot_dir);
         lv_label_set_text(a_yaw_txt[n], buf);
         lv_obj_align(a_yaw_txt[n], LV_ALIGN_BOTTOM_MID, 0, -20);
     }

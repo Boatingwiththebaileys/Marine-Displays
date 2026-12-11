@@ -21,11 +21,6 @@ void disable_nmea2000();
 // Returns true while the N2K task is running.
 bool is_nmea2000_running();
 
-// Re-read which N2K field each gauge slot shows. Call on core 1 (loop / web
-// handlers) after the gauge paths change; the receive tasks only read the
-// result, never the path Strings themselves.
-void n2k_refresh_slot_fields();
-
 // Total PGN messages received since enable_nmea2000().
 uint32_t get_n2k_msg_count();
 
@@ -223,8 +218,13 @@ enum DataAngleKind {
 // SI unit, used for custom paths ("rad" = an angle).
 int data_field_angle_kind(const String& stored, const String& unit);
 
-// Hand a decoded value to every gauge slot and display showing this field:
-// an N2kField or an NMEA 0183 field ID. Any core.
+// SI unit ("" = none) and label (without the unit) of a data field:
+// an N2kField, NMEA 0183 or motion sensor field ID. "" for anything else.
+const char* data_field_unit(uint16_t id);
+String data_field_label(uint16_t id);
+
+// Store a decoded value for the displays showing this field: an N2kField, an
+// NMEA 0183 or a motion sensor field ID. Any core.
 void data_route_value(uint16_t id, float value);
 
 // 1 if the last heading (PGN 127250) was true, 0 if magnetic.

@@ -13,6 +13,5 @@ extern "C" float ui_get_runtime_value(int screen_idx, int gauge_idx)
         default: idx = -1; break;
     }
     if (idx < 0) return NAN;
-    float v = get_sensor_value(idx);
-    return v;
+    return get_live_sensor_value(idx);   // NAN = no data
 }

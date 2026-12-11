@@ -2,12 +2,11 @@
 //
 // Replaces the SignalK WebSocket pipeline with direct CAN bus reception
 // using the ESP32-S3 built-in TWAI peripheral + Timo Lappalainen's
-// NMEA2000 library.  The same g_sensor_values[] / extended_sensor_values
-// infrastructure is fed, so gauges, number displays, etc. all work
-// identically — only the transport layer changes.
+// NMEA2000 library.  Every decoded value goes to data_route_value(), which
+// stores it by field ID for whichever displays show that field.
 
 #include "nmea2000_config.h"
-#include "signalk_config.h"     // g_sensor_values, set_sensor_value, sensor_mutex, etc.
+#include "signalk_config.h"     // set_extended_sensor_value, sensor_mutex, etc.
 #include "network_setup.h"      // get_signalk_path_by_index (reused for N2K field mapping)
 
 #include "ais_display.h"            // ais_n2k_update_position/name
@@ -444,66 +443,27 @@ uint16_t data_field_id_from_stored(const String& stored) {
 // ── Route a decoded value to every gauge/number slot that wants this field ──
 volatile int g_n2k_heading_true = 0;
 
-// Which N2K field each gauge slot shows. route_value() runs on core 0 (CAN,
-// WiFi gateway and demo tasks) and must not read the gauge path Strings: the
-// web server rewrites them on core 1 when Gauge Calibration is saved, and a
-// String read mid-rewrite reads freed memory. So core 1 turns the paths into
-// these plain numbers whenever they change, and core 0 only reads numbers.
-static volatile uint16_t slot_field[TOTAL_PARAMS];
-
-void n2k_refresh_slot_fields() {
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        slot_field[i] = data_field_id_from_stored(get_signalk_path_by_index(i));
-    }
+void data_route_value(uint16_t id, float value) {
+    if (id) set_extended_sensor_value(String((int)id), value);
 }
 
-// Unit and label are fixed per field, so they're stored once, not on every
-// value (that was three String allocations per value, in internal RAM).
-static bool field_meta_set[N2K_FIELD_COUNT];
-static bool field_meta_set_0183[N0183_FIELD_LAST - N0183_FIELD_FIRST + 1];
-static bool field_meta_set_imu[IMU_FIELD_LAST - IMU_FIELD_FIRST + 1];
+const char* data_field_unit(uint16_t id) {
+    if (id < N2K_FIELD_COUNT) return n2k_field_unit((N2kField)id);
+    if (const N0183FieldInfo* fi = n0183_field_info(id)) return fi->unit;
+    if (const ImuFieldInfo* mi = imu_field_info(id)) return mi->unit;
+    return "";
+}
 
-void data_route_value(uint16_t id, float value) {
-    if (id == 0) return;
-    // Gauge parameter slots showing this field
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (slot_field[i] == id) {
-            set_sensor_value(i, value);
-        }
-    }
-    // Store in the extended map keyed by the numeric ID string so
-    // screen_configs lookups (which store the ID as a string) find it.
-    // (Not set_sensor_value_by_path: that scans gauge path Strings, see above.)
-    String key = String((int)id);
-    set_extended_sensor_value(key, value);
-    // SI unit + description so convert_unit works on displays
+String data_field_label(uint16_t id) {
+    if (id == 0) return "";
     if (id < N2K_FIELD_COUNT) {
-        if (field_meta_set[id]) return;
-        field_meta_set[id] = true;
-        N2kField field = (N2kField)id;
-        const char* unit = n2k_field_unit(field);
-        if (unit[0]) {
-            set_sensor_unit_by_path(key, String(unit));
-        }
-        String lbl = String(n2k_field_label(field));
-        int bracket = lbl.lastIndexOf(" [");
-        if (bracket > 0) lbl = lbl.substring(0, bracket);
-        set_sensor_description_by_path(key, lbl);
-    } else if (id >= N0183_FIELD_FIRST && id <= N0183_FIELD_LAST) {
-        if (field_meta_set_0183[id - N0183_FIELD_FIRST]) return;
-        const N0183FieldInfo* fi = n0183_field_info(id);
-        if (!fi) return;
-        field_meta_set_0183[id - N0183_FIELD_FIRST] = true;
-        if (fi->unit[0]) set_sensor_unit_by_path(key, String(fi->unit));
-        set_sensor_description_by_path(key, String(fi->label));
-    } else if (id >= IMU_FIELD_FIRST && id <= IMU_FIELD_LAST) {
-        if (field_meta_set_imu[id - IMU_FIELD_FIRST]) return;
-        const ImuFieldInfo* fi = imu_field_info(id);
-        if (!fi) return;
-        field_meta_set_imu[id - IMU_FIELD_FIRST] = true;
-        if (fi->unit[0]) set_sensor_unit_by_path(key, String(fi->unit));
-        set_sensor_description_by_path(key, String(fi->label));
+        String l = n2k_field_label((N2kField)id);
+        const int bracket = l.lastIndexOf(" [");        // " [rpm]" etc.
+        return bracket > 0 ? l.substring(0, bracket) : l;
     }
+    if (const N0183FieldInfo* fi = n0183_field_info(id)) return fi->label;
+    if (const ImuFieldInfo* mi = imu_field_info(id)) return mi->label;
+    return "";
 }
 
 static void route_value(N2kField field, float value) {
@@ -1119,7 +1079,6 @@ void enable_nmea2000() {
     if (n2k_running) return;
 
     init_sensor_mutex();
-    n2k_refresh_slot_fields();   // before any task can call route_value()
 
     // Off: no NMEA 2000 at all; the CAN port isn't opened
     if (n2k_off_selected()) {

@@ -310,9 +310,9 @@ void compass_display_create(int n) {
     lv_obj_align(c_br_unit[n], LV_ALIGN_TOP_LEFT, 375 + UI_WIDE_DX, 450);
     lv_obj_add_flag(c_br_unit[n], LV_OBJ_FLAG_IGNORE_LAYOUT);
 
-    // Draw initial position (heading = 0)
+    // Until a heading arrives
     c_drawn[n] = false;
-    compass_display_update(n, 0.0f, 0);
+    compass_display_update(n, NAN, 0);
 }
 
 // lv_label_set_text redraws the label even when the text is the same
@@ -324,10 +324,25 @@ void compass_display_update(int n, float heading_deg, int heading_true) {
     if (n < 0 || n >= NUM_SCREENS) return;
     if (!c_hdg_lbl[n]) return;
 
-    heading_deg = norm360(heading_deg);
-    if (c_drawn[n] && fabsf(heading_deg - c_last_hdg[n]) < 0.05f) return;
+    const bool none = isnan(heading_deg);
+    if (!none) heading_deg = norm360(heading_deg);
+    if (c_drawn[n] && (none ? isnan(c_last_hdg[n]) : fabsf(heading_deg - c_last_hdg[n]) < 0.05f)) return;
+    // No data: "---" and no scale, rather than the last heading
+    if (!c_drawn[n] || none != isnan(c_last_hdg[n])) {
+        for (int i = 0; i < N_TICKS; i++)
+            if (none) lv_obj_add_flag(c_tick[n][i], LV_OBJ_FLAG_HIDDEN);
+            else      lv_obj_clear_flag(c_tick[n][i], LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < N_LABELS; i++)
+            if (none) lv_obj_add_flag(c_deg_lbl[n][i], LV_OBJ_FLAG_HIDDEN);
+            else      lv_obj_clear_flag(c_deg_lbl[n][i], LV_OBJ_FLAG_HIDDEN);
+    }
     c_drawn[n] = true;
     c_last_hdg[n] = heading_deg;
+    if (none) {
+        lv_label_set_text(c_hdg_lbl[n], "---");
+        lv_label_set_text(c_card_lbl[n], "");
+        return;
+    }
 
     // Heading number
     char buf[16];

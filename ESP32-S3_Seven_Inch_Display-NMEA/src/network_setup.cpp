@@ -682,6 +682,7 @@ void save_preferences(bool skip_screen_blobs = false) {
         preferences.putUShort("brightness", (uint16_t)LCD_Backlight);
         // Save auto-scroll setting
         preferences.putUShort("auto_scroll", auto_scroll_sec);
+        preferences.putUShort("data_timeout", data_timeout_sec);
         preferences.putUShort("unit_system", (uint16_t)unit_system);
         preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
         preferences.putBool("rotate_180", display_rotate_180);
@@ -764,6 +765,7 @@ void save_preferences(bool skip_screen_blobs = false) {
                     preferences.putUShort("auto_scroll", auto_scroll_sec);
                     preferences.putUShort("unit_system", (uint16_t)unit_system);
                     preferences.putUShort("screen_off_tmout", screen_off_timeout_min);
+                    preferences.putUShort("data_timeout", data_timeout_sec);
                     preferences.putBool("rotate_180", display_rotate_180);
                     for (int i = 0; i < NUM_SCREENS * 2; ++i) {
                         String key = String("skpath_") + i;
@@ -860,6 +862,8 @@ void load_preferences() {
         g_own_mmsi = (uint32_t)saved_own_mmsi.toInt();
         // Load auto-scroll interval (seconds)
         auto_scroll_sec = preferences.getUShort("auto_scroll", 0);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
+        if (data_timeout_sec > DATA_TIMEOUT_MAX_SEC) data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
         unit_system = (UnitSystem)preferences.getUShort("unit_system", (uint16_t)UNIT_NAUTICAL_METRIC);
         screen_off_timeout_min = preferences.getUShort("screen_off_tmout", 0);
         display_rotate_180 = preferences.getBool("rotate_180", false);
@@ -2533,7 +2537,6 @@ void handle_save_gauges() {
                 String skpathKey = "skpath_" + String(s) + "_" + String(g);
                 if (config_server.hasArg(skpathKey)) {
                     signalk_paths[idx] = config_server.arg(skpathKey);
-                    n2k_refresh_slot_fields();   // receive tasks read this, not the Strings
                 }
                 // Save icon selection
                 String iconKey = "icon_" + String(s) + "_" + String(g);
@@ -3852,6 +3855,22 @@ void handle_device_page() {
     html += "<option value='10'" + String(screen_off_timeout_min==10?" selected":"") + ">10 min</option>";
     html += "<option value='30'" + String(screen_off_timeout_min==30?" selected":"") + ">30 min</option>";
     html += "</select></div>";
+    // When a field that has stopped arriving counts as no data
+    {
+        static const struct { uint16_t sec; const char* name; } T[] = {
+            {10, "10 s"}, {30, "30 s"}, {60, "1 min"}, {120, "2 min"}, {300, "5 min"}, {600, "10 min"}, {0, "Never"}};
+        bool listed = false;
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout' "
+                "title='A field that stops arriving: its needle hides and its value shows --'>";
+        for (const auto& t : T) {
+            if (t.sec == data_timeout_sec) listed = true;
+            html += "<option value='" + String(t.sec) + "'" + (t.sec == data_timeout_sec ? " selected" : "") + ">" + t.name + "</option>";
+        }
+        if (!listed)                                  // from a loaded configuration file
+            html += "<option value='" + String(data_timeout_sec) + "' selected>" + String(data_timeout_sec) + " s</option>";
+        html += "</select></div><p style='font-size:0.85em;color:#555;margin:2px 0 10px'>When a field stops arriving for this long, "
+                "its gauge needle hides and its value shows <b>--</b>. Headings, angles, wind and dials do so after 5 seconds.</p>";
+    }
     // Rotate 180° (for a display mounted upside down)
     html += "<div class='form-row'><label>Rotate 180&deg;:</label><input name='rotate_180' type='checkbox' value='1'"
             + String(display_rotate_180 ? " checked" : "") + "></div>";
@@ -3945,6 +3964,12 @@ void handle_save_device() {
         if (sot != 1 && sot != 5 && sot != 10 && sot != 30) sot = 0;
         screen_off_timeout_min = sot;
 
+        // No data after
+        if (config_server.hasArg("data_timeout")) {
+            const long dt = config_server.arg("data_timeout").toInt();
+            if (dt >= 0 && dt <= DATA_TIMEOUT_MAX_SEC) data_timeout_sec = (uint16_t)dt;
+        }
+
         // Rotate 180°: an unchecked checkbox isn't posted at all, so absence = off.
         // The rotation itself is applied by loop(), not here (LVGL isn't safe
         // to touch from an HTTP handler).
@@ -3987,7 +4012,11 @@ void handle_save_device() {
 }
 
 // Needle style WebUI handlers
+extern uint32_t g_needle_preview_until;         // main.cpp: show needles even with no data
+static const uint32_t NEEDLE_PREVIEW_MS = 60000;
+
 void handle_needles_page() {
+    g_needle_preview_until = millis() + NEEDLE_PREVIEW_MS;
     if (config_server.method() != HTTP_GET) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;
@@ -4063,6 +4092,7 @@ void handle_needles_page() {
 }
 
 void handle_save_needles() {
+    g_needle_preview_until = millis() + NEEDLE_PREVIEW_MS;
     if (config_server.method() != HTTP_POST) {
         config_server.send(405, "text/plain", "Method Not Allowed");
         return;

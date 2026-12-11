@@ -820,8 +820,9 @@ void anchor_display_update(int n, float cog_deg, float sog_ms, float depth_m) {
             snprintf(dbuf, sizeof(dbuf), "%s: %.1f%s", l[0] ? l : "D", dv, du.c_str());
             lv_label_set_text(a_depth_lbl[n], dbuf);
             a_depth_lbl_used[n] = true;
-        } else if (!a_depth_lbl_used[n]) {
-            lv_label_set_text(a_depth_lbl[n], "");
+        } else if (a_depth_lbl_used[n]) {           // it has stopped
+            const char* l = get_custom_label(n, 0);
+            lv_label_set_text_fmt(a_depth_lbl[n], "%s: --", l[0] ? l : "D");
         }
     }
 }

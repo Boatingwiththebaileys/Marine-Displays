@@ -50,26 +50,8 @@ struct PsramAllocator {
     }
 };
 
-// Global array to hold all sensor values (10 parameters)
-float g_sensor_values[TOTAL_PARAMS] = {
-    0,        // SCREEN1_RPM
-    313.15,   // SCREEN1_COOLANT_TEMP
-    0,        // SCREEN2_RPM
-    50.0,     // SCREEN2_FUEL
-    313.15,   // SCREEN3_COOLANT_TEMP
-    373.15,   // SCREEN3_EXHAUST_TEMP
-    50.0,     // SCREEN4_FUEL
-    313.15,   // SCREEN4_COOLANT_TEMP
-    2.0,      // SCREEN5_OIL_PRESSURE
-    313.15    // SCREEN5_COOLANT_TEMP
-};
-
 // Mutex for thread-safe access to sensor variables
 SemaphoreHandle_t sensor_mutex = NULL;
-
-// Metadata storage for each parameter
-String g_sensor_units[TOTAL_PARAMS];
-String g_sensor_descriptions[TOTAL_PARAMS];
 
 // Navigation globals for POSITION/COMPASS display types
 volatile float g_nav_latitude  = NAN;
@@ -78,19 +60,25 @@ volatile uint32_t g_nav_pos_ms = 0;    // millis() when the position last arrive
 char g_nav_datetime[32]        = {0};
 char g_sk_datetime[32]         = {0};  // SK writes here; RTC sync reads it
 
-// Extended storage for paths beyond the gauge array (number displays, dual displays)
-// Uses PSRAM allocator to keep map nodes out of iRAM.
+// Every field's latest value by field ID ("30"), and when each last arrived
+// (millis). Uses PSRAM allocator to keep map nodes out of iRAM.
 static PsramMap<String, float> extended_sensor_values;
-static PsramMap<String, String> extended_sensor_units;
-static PsramMap<String, String> extended_sensor_descriptions;
-// When each path last arrived (millis), for screens that show "--" on old data
 static PsramMap<String, uint32_t> sensor_rx_times;
+
+// What a stored field is filed under above: its ID. Screens set up by old
+// versions can hold a path ("propulsion.0.revolutions") instead.
+static String value_key(const String& path) {
+    if (path.length() == 0 || isDigit(path[0])) return path;
+    const uint16_t id = data_field_id_from_stored(path);
+    return id ? String((int)id) : path;
+}
 
 // Milliseconds since the path last arrived; UINT32_MAX if it never has.
 uint32_t get_sensor_age_ms_by_path(const String& path) {
     uint32_t age = UINT32_MAX;
-    if (path.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        auto it = sensor_rx_times.find(path);
+    const String key = value_key(path);
+    if (key.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_rx_times.find(key);
         if (it != sensor_rx_times.end()) age = millis() - it->second;
         xSemaphoreGive(sensor_mutex);
     }
@@ -99,8 +87,9 @@ uint32_t get_sensor_age_ms_by_path(const String& path) {
 
 uint32_t get_sensor_rx_ms_by_path(const String& path) {
     uint32_t rx = 0;
-    if (path.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        auto it = sensor_rx_times.find(path);
+    const String key = value_key(path);
+    if (key.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_rx_times.find(key);
         if (it != sensor_rx_times.end()) rx = it->second ? it->second : 1;   // 0 means never
         xSemaphoreGive(sensor_mutex);
     }
@@ -142,70 +131,9 @@ float get_fresh_value_by_path(const String& path, uint32_t max_age_ms) {
     return get_sensor_value_by_path(path);
 }
 
-// Path array for gauge parameter slots (loaded from NVS/SD config)
-static String signalk_paths[TOTAL_PARAMS];
-
 // Public enqueue wrapper — no-op in NMEA mode (no WebSocket)
 void enqueue_signalk_message(const String &msg) { (void)msg; }
 
-// Thread-safe getter for any sensor value
-float get_sensor_value(int index) {
-    if (index < 0 || index >= TOTAL_PARAMS) return 0;
-    
-    float val = 0;
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        val = g_sensor_values[index];
-        xSemaphoreGive(sensor_mutex);
-    }
-    return val;
-}
-
-// Thread-safe setter for any sensor value
-void set_sensor_value(int index, float value) {
-    if (index < 0 || index >= TOTAL_PARAMS) return;
-    
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        float old = g_sensor_values[index];
-        if (old != value) {
-            g_sensor_values[index] = value;
-        } else {
-            // No change; keep as-is
-        }
-        xSemaphoreGive(sensor_mutex);
-    }
-}
-
-// Metadata getters (thread-safe)
-String get_sensor_unit(int index) {
-    if (index < 0 || index >= TOTAL_PARAMS) return "";
-    String unit = "";
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        unit = g_sensor_units[index];
-        xSemaphoreGive(sensor_mutex);
-    }
-    return unit;
-}
-
-String get_sensor_description(int index) {
-    if (index < 0 || index >= TOTAL_PARAMS) return "";
-    String desc = "";
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        desc = g_sensor_descriptions[index];
-        xSemaphoreGive(sensor_mutex);
-    }
-    return desc;
-}
-
-void set_sensor_metadata(int index, const char* unit, const char* description) {
-    if (index < 0 || index >= TOTAL_PARAMS) return;
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        if (unit) g_sensor_units[index] = String(unit);
-        if (description) g_sensor_descriptions[index] = String(description);
-        xSemaphoreGive(sensor_mutex);
-    }
-}
-
-// Get sensor value by path (for number and dual displays that may use non-gauge paths)
 // ── Text values ─────────────────────────────────────────────────────────────
 // Time / date from the display's clock (set from the network, UTC).
 // want_time: "14:32", else "20 Nov 2026". Returns "--" until the clock is set.
@@ -269,25 +197,35 @@ static void format_wind_side(float deg, String& text) {
     else snprintf(b, sizeof(b), "%d\xc2\xb0 %s", v, a > 0 ? "S" : "P");
     text = b;
 }
+
 float get_sensor_value_by_path(const String& path) {
-    if (path.length() == 0) return NAN;
-    
-    // First check if it's in the gauge paths array
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (signalk_paths[i] == path) {
-            return get_sensor_value(i);
-        }
-    }
-    
-    // Check extended storage
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        auto it = extended_sensor_values.find(path);
-        float val = (it != extended_sensor_values.end()) ? it->second : NAN;
+    float val = NAN;
+    const String key = value_key(path);
+    if (key.length() && sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = extended_sensor_values.find(key);
+        if (it != extended_sensor_values.end()) val = it->second;
         xSemaphoreGive(sensor_mutex);
-        return val;
     }
-    
-    return NAN;
+    return val;
+}
+
+// ── No data ─────────────────────────────────────────────────────────────────
+uint16_t data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
+
+bool data_is_live(uint32_t rx_ms) {
+    if (rx_ms == 0) return false;
+    if (data_timeout_sec == 0) return true;
+    // Signed: it can be stamped by another task after this one read the time
+    return (int32_t)(millis() - rx_ms) <= (int32_t)data_timeout_sec * 1000;
+}
+
+float get_live_value_by_path(const String& path) {
+    return data_is_live(get_sensor_rx_ms_by_path(path)) ? get_sensor_value_by_path(path) : NAN;
+}
+
+float get_live_sensor_value(int index) {
+    if (index < 0 || index >= TOTAL_PARAMS) return NAN;
+    return get_live_value_by_path(get_signalk_path_by_index(index));
 }
 
 // Wind angles (apparent / true, off the bow) for the Single, Dual and Quad
@@ -295,39 +233,13 @@ float get_sensor_value_by_path(const String& path) {
 bool wind_angle_text(const String& path, String& text) {
     uint16_t f = data_field_id_from_stored(path);
     if (f != N2K_WIND_ANGLE_APPARENT && f != N2K_WIND_ANGLE_TRUE && !n0183_is_wind_angle(f)) return false;
-    float deg = get_sensor_value_by_path(path);       // already degrees, 0-360
+    float deg = get_live_value_by_path(path);         // already degrees, 0-360
     if (isnan(deg)) return false;
     format_wind_side(deg, text);
     return true;
 }
 
-// Thread-safe setter by path (for NMEA 2000 route_value)
-void set_sensor_value_by_path(const String& path, float value) {
-    if (path.length() == 0) return;
-
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        sensor_rx_times[path] = millis();
-        xSemaphoreGive(sensor_mutex);
-    }
-
-    // Check gauge paths first
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (signalk_paths[i] == path) {
-            set_sensor_value(i, value);
-            return;
-        }
-    }
-
-    // Store in extended map
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        extended_sensor_values[path] = value;
-        xSemaphoreGive(sensor_mutex);
-    }
-}
-
-// Like set_sensor_value_by_path, but only the extended map: it doesn't scan
-// signalk_paths[], which refresh_signalk_subscriptions() rewrites on core 1.
-// Safe from the NMEA 2000 tasks on core 0.
+// Safe from the receive tasks on core 0
 void set_extended_sensor_value(const String& path, float value) {
     if (path.length() == 0) return;
     if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
@@ -337,64 +249,13 @@ void set_extended_sensor_value(const String& path, float value) {
     }
 }
 
-void set_sensor_unit_by_path(const String& path, const String& unit) {
-    if (path.length() == 0) return;
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        extended_sensor_units[path] = unit;
-        xSemaphoreGive(sensor_mutex);
-    }
-}
-
-void set_sensor_description_by_path(const String& path, const String& desc) {
-    if (path.length() == 0) return;
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        extended_sensor_descriptions[path] = desc;
-        xSemaphoreGive(sensor_mutex);
-    }
-}
-
-// Get sensor unit by path
+// A field's SI unit and description (known before any data arrives)
 String get_sensor_unit_by_path(const String& path) {
-    if (path.length() == 0) return "";
-    
-    // First check gauge paths
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (signalk_paths[i] == path) {
-            return get_sensor_unit(i);
-        }
-    }
-    
-    // Check extended storage
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        auto it = extended_sensor_units.find(path);
-        String unit = (it != extended_sensor_units.end()) ? it->second : "";
-        xSemaphoreGive(sensor_mutex);
-        return unit;
-    }
-    
-    return "";
+    return data_field_unit(data_field_id_from_stored(path));
 }
 
-// Get sensor description by path
 String get_sensor_description_by_path(const String& path) {
-    if (path.length() == 0) return "";
-    
-    // First check gauge paths
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        if (signalk_paths[i] == path) {
-            return get_sensor_description(i);
-        }
-    }
-    
-    // Check extended storage
-    if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
-        auto it = extended_sensor_descriptions.find(path);
-        String desc = (it != extended_sensor_descriptions.end()) ? it->second : "";
-        xSemaphoreGive(sensor_mutex);
-        return desc;
-    }
-    
-    return "";
+    return data_field_label(data_field_id_from_stored(path));
 }
 
 // -- Metadata stubs (no SignalK REST API in NMEA mode) --
@@ -420,10 +281,4 @@ void schedule_signalk_ws_resume() { }
 volatile bool g_signalk_ws_resume_pending = false;
 
 void subscribe_to_active_screen(int) { }
-void refresh_signalk_subscriptions() {
-    // Reload paths from config (needed so get_sensor_value_by_path works)
-    for (int i = 0; i < TOTAL_PARAMS; i++) {
-        signalk_paths[i] = get_signalk_path_by_index(i);
-    }
-    n2k_refresh_slot_fields();   // gauge slots -> N2K fields for the receive tasks
-}
+void refresh_signalk_subscriptions() { }
