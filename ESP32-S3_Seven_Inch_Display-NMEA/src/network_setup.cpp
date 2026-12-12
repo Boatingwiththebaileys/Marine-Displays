@@ -20,6 +20,7 @@
 #include "screen_config_c_api.h"
 #include "multi_value_display.h"   // multi_value_count
 #include "nmea0183_fields.h"       // NMEA 0183 fields in the dropdowns
+#include "stw_calibration.h"       // /stw-cal
 #include "imu_i2c.h"               // I2C sensor: fields in the dropdowns, Data Setup section
 #include "nav_display.h"           // nav_read_attitude (Set Level)
 #include "dial_display.h"          // dial_peak_reset
@@ -3745,6 +3746,8 @@ void handle_data_page() {
         html += "<div style='text-align:center;margin-top:12px;'><button class='tab-btn' id='btn0183' type='submit' style='padding:10px 18px;'>Save &amp; Connect</button></div>";
         html += "</form>";
 
+        html += "<div style='text-align:center;margin-top:10px;'><a class='tab-btn' href='/stw-cal' style='padding:10px 18px;text-decoration:none;display:inline-block'>"
+                "Water Speed Calibration</a></div>";
         html += "<div class='traffic-bar'><span id='cnt0183'></span><span>"
                 "<button type='button' id='pause0183' onclick='togglePause()'>Pause</button>"
                 "<button type='button' onclick='clearTraffic()'>Clear</button></span></div>";
@@ -4361,6 +4364,7 @@ void setup_network() {
     config_server.on("/save-n2k", HTTP_POST, handle_save_n2k);
     config_server.on("/save-0183", HTTP_POST, handle_save_0183);
     imu_register_routes(config_server);       // /save-i2c, /i2c/status
+    stw_cal_register_routes(config_server);   // /stw-cal
     config_backup_register_routes(config_server);   // /backup, /config/export, /config/import
     config_server.on("/nmea0183/log", HTTP_GET, []() {
         uint32_t since = config_server.hasArg("since") ? (uint32_t)strtoul(config_server.arg("since").c_str(), nullptr, 10) : 0;

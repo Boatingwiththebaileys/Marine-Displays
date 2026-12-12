@@ -7,6 +7,7 @@
 #include "needle_style.h"
 #include "n2k_gateway.h"
 #include "nmea0183.h"
+#include "stw_calibration.h"
 #include "imu_calibration.h"        // imu_cal_clear_all
 #include "unit_convert.h"           // UnitSystem
 #include "signalk_config.h"         // data_timeout_sec
@@ -304,6 +305,15 @@ static void build_export(JsonDocument& doc, bool with_password) {
         n0["auto_reconnect"] = ns.auto_reconnect;
         n0["sensor_port"] = ns.sensor_on;
         n0["sensor_baud"] = ns.sensor_baud;
+        const StwCurve c = stw_cal_saved();
+        JsonObject wc = n0["water_speed_calibration"].to<JsonObject>();
+        wc["on"] = c.on;
+        JsonArray pts = wc["points"].to<JsonArray>();
+        for (int i = 0; i < c.n; i++) {
+            JsonObject p = pts.add<JsonObject>();
+            p["sensor_kn"] = roundf(c.p[i].raw / STW_KN * 100) / 100;
+            p["actual_kn"] = roundf(c.p[i].real / STW_KN * 100) / 100;
+        }
     }
     {
         Preferences p;
@@ -376,6 +386,7 @@ struct Staging {
     // sources
     N2kGwSettings n2k;
     Nmea0183Settings n0183;
+    StwCurve stw;
     uint8_t imu_src, imu_fwd, imu_up;
 };
 
@@ -841,6 +852,7 @@ static void staging_from_current(Staging& st) {
     st.signalk_port = saved_signalk_port;
     n2k_gw_load(st.n2k);
     nmea0183_load(st.n0183);
+    st.stw = stw_cal_saved();
     {
         Preferences p;
         st.imu_src = 0; st.imu_fwd = 0; st.imu_up = 4;
@@ -965,6 +977,28 @@ static bool read_file(JsonDocument& doc, Staging& st, Reader& r, String* why) {
         rd_bool(r, sec, "auto_reconnect", w, st.n0183.auto_reconnect);
         rd_bool(r, sec, "sensor_port", w, st.n0183.sensor_on);
         read_baud("sensor_baud", st.n0183.sensor_baud);
+        JsonObjectConst wc;
+        if (section(r, sec, "water_speed_calibration", w, wc)) {
+            const String wp = w + ".water_speed_calibration";
+            StwCurve c = st.stw;
+            rd_bool(r, wc, "on", wp, c.on);
+            JsonArrayConst pts;
+            if (list(r, wc, "points", wp, pts, STW_CAL_MAX_POINTS)) {
+                c.n = 0;
+                for (JsonVariantConst v : pts) {
+                    if (c.n == STW_CAL_MAX_POINTS) break;
+                    JsonObjectConst o = v.as<JsonObjectConst>();
+                    const String wi = wp + ".points[" + String(c.n) + "]";
+                    float a = NAN, t = NAN;                // a missing one fails the check below
+                    rd_float(r, o, "sensor_kn", wi, a, 0.1f, 100);
+                    rd_float(r, o, "actual_kn", wi, t, 0.1f, 100);
+                    c.p[c.n++] = {a * STW_KN, t * STW_KN};
+                }
+            }
+            stw_curve_sort(c.p, c.n);
+            if (const char* why = stw_curve_problem(c.p, c.n)) r.bad(wp, String(why) + " The calibration was left as it is.");
+            else st.stw = c;
+        }
     }
     // I2C motion sensor
     if (section(r, root, "i2c_sensor", "i2c_sensor", sec)) {
@@ -1100,6 +1134,7 @@ static void save_staging(const Staging& st, std::vector<String>& notes) {
     // Sources
     n2k_gw_save(st.n2k);
     nmea0183_save(st.n0183);
+    stw_cal_store(st.stw);
     {
         Preferences p;
         uint8_t fwd = 0, up = 4;

@@ -2,6 +2,7 @@
 
 #include "nmea0183_fields.h"
 #include "nmea2000_config.h"   // data_route_value
+#include "stw_calibration.h"   // corrects the water speeds
 #include <math.h>
 #include <string.h>
 #include <strings.h>   // strncasecmp
@@ -44,6 +45,10 @@ enum : uint16_t {
     F_ZDA_TIME = 1115, F_ZDA_DATE,
     F_RMC_DATE = 1117,
 };
+static_assert((int)F_HDG_HDG_M == (int)N0183_ID_HDG && (int)F_HDM_HDG_M == (int)N0183_ID_HDM && (int)F_HDT_HDG_T == (int)N0183_ID_HDT &&
+              (int)F_RMC_SOG == (int)N0183_ID_RMC_SOG && (int)F_RMC_COG_T == (int)N0183_ID_RMC_COG &&
+              (int)F_VHW_HDG_T == (int)N0183_ID_VHW_HDG_T && (int)F_VHW_HDG_M == (int)N0183_ID_VHW_HDG_M &&
+              (int)F_VTG_COG_T == (int)N0183_ID_VTG_COG && (int)F_VTG_SOG == (int)N0183_ID_VTG_SOG, "IDs in nmea0183_fields.h");
 
 // In dropdown order: sentences alphabetically, then the sentence's fields.
 static const N0183FieldInfo FIELDS[] = {
@@ -468,7 +473,7 @@ void n0183_parse_sentence(const char* line, size_t len) {
     } else if (!strcmp(t, "RSA")) {
         if (s.ch(2) != 'V' && s.num(1, &v)) put(F_RSA_RUDDER, v * D2R);
     } else if (!strcmp(t, "VBW")) {
-        if (s.ch(3) != 'V' && s.num(1, &v)) put(F_VBW_WATER, v * KN_MS);
+        if (s.ch(3) != 'V' && s.num(1, &v)) put(F_VBW_WATER, stw_cal_correct(STW_FROM_VBW, v * KN_MS));
         if (s.ch(6) != 'V' && s.num(4, &v)) put(F_VBW_GROUND, v * KN_MS);
     } else if (!strcmp(t, "VDR")) {
         if (s.num(1, &v)) put(F_VDR_SET_T, v);
@@ -476,8 +481,8 @@ void n0183_parse_sentence(const char* line, size_t len) {
     } else if (!strcmp(t, "VHW")) {
         if (s.num(1, &v)) put(F_VHW_HDG_T, v);
         if (s.num(3, &v)) put(F_VHW_HDG_M, v);
-        if (s.num(5, &v)) put(F_VHW_STW, v * KN_MS);
-        else if (s.num(7, &v)) put(F_VHW_STW, v * KMH_MS);
+        if (s.num(5, &v)) put(F_VHW_STW, stw_cal_correct(STW_FROM_VHW, v * KN_MS));
+        else if (s.num(7, &v)) put(F_VHW_STW, stw_cal_correct(STW_FROM_VHW, v * KMH_MS));
     } else if (!strcmp(t, "VLW")) {
         if (s.num(1, &v)) put(F_VLW_TOTAL, v * NM_M);
         if (s.num(3, &v)) put(F_VLW_TRIP, v * NM_M);

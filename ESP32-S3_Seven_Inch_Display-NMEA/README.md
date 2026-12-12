@@ -41,6 +41,7 @@ Differences from the 4 inch board:
 - **Second tank, battery and engine** — instance 1 now has its own fields for fuel, water and waste tanks, battery charge and temperature, and engine 2's boost, trim, load, torque, exhaust and gearbox.
 - **NMEA 0183** — added a new NMEA0183 data source accepting 29 sentence types from the onboard RS485 interface (UART1, RX GPIO15, TX GPIO16). Note this expects differential signal (i.e. NMEA0183 over RS422)
 - **Sensor port for a small GPS** — a second NMEA0183 input on the Sensor AD connector (UART2, RX GPIO6, 3.3 V serial), read at the same time as the RS485 interface
+- **Water speed calibration** — corrects the NMEA0183 speed through water with a curve you draw, or one worked out automatically from runs in opposite directions against GPS
 - **ICM-20948 motion sensor** — a [9-degree-of-freedom IMU from Adafruit](https://www.adafruit.com/product/4554) is added on the touch screen's I2C bus as a demo sensor. Madgwick sensor fusion gives heading, pitch, roll and rate of turn, and includes level and compass calibration pages.
 - **Demonstration data for every source** — a simulated twin-engine boat feeds synthetic NMEA 2000, NMEA 0183 and I2C for setup and testing. 
 
@@ -50,6 +51,7 @@ Differences from the 4 inch board:
 - **Field choices show what's arriving** — fields the display has received are listed first with a ✓, and a line under each choice says whether it's arriving now (green), or not heard yet or stopped (amber).
 - **No data is shown as no data** — when a field stops arriving its gauge needle hides and its value shows `--`, after the time set by *No data after* on Device Setup (2 minutes unless changed). Compass, attitude, wind and dials do so after 5 seconds. A needle no longer rests at a made-up value when nothing has ever been received.
 - **Field display** — every field now has user-settings for the display label, and decimal places
+- **Two-column Settings screen** — settings on the left, calibrations (level, compass, water speed) on the right, each with a light: green is calibrated, amber is calibrated but worth checking (switched off, a fair or poor compass fit, or a single speed point), red is not calibrated, and grey means there's no sensor or data yet
 - **Rotate 180°** — added to the Device Settings page for upside-down mounting
 - **Settings are harmonized** — Screen settings saved to the SD card are copied to NVS once the settings page closes, so the display boots with the right settings even without the card.
 - **Display throughput** — is optimised to the larger display, allowing for limitations on bandwidth when streaming the frame buffer from PSRAM.
@@ -112,6 +114,22 @@ The Sensor port only fills in the sentence types the RS485 interface isn't sendi
 
 > [!WARNING]
 > **Only connect 3.3 V serial (TTL) here.** The AD pin goes straight to the ESP32-S3 with no protection, so a 5 V, RS232 or boat NMEA0183 signal can destroy the display.
+
+## Calibrating speed through water
+
+A paddlewheel's error changes with speed. The display can correct the speed through water it gets from NMEA0183 (VHW and VBW sentences) with a curve of up to 10 points, each pairing a sensor speed with the actual speed. Water speed from NMEA2000 isn't changed.
+
+Open it from **Data Setup > NMEA 0183 > Water Speed Calibration**, or **Calibrate speed** on the display's Settings screen. Add points by tapping the graph, drag them to move them, then press **Save**.
+
+To have it worked out for you, press **Auto calibrate** and follow the steps:
+
+1. In open water, steer a steady compass heading and hold a speed until it's recorded (about 15 seconds). Repeat at 4 or 5 speeds, then press **Turn round**.
+2. Steer the opposite compass heading and hold the same speeds again. The graph shows which are still to do.
+3. Check the new curve and press **Save**.
+
+It needs a GPS position fix. Comparing the two directions cancels out a steady current, so it works best near slack water, when the current isn't changing. Steer by the compass, not the GPS course: with a current from the side, opposite GPS courses aren't opposite headings.
+
+With **Serial port** set to Demonstration, the simulated boat sails the runs by itself, so you can see how it works at the dock. Don't save the result: it's for the simulated sensor.
 
 ## Connecting to NMEA2000
 

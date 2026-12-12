@@ -6,7 +6,10 @@
 
 #include "network_setup.h"
 #include "imu_i2c.h"            // imu_active
-#include "imu_calibration.h"    // the calibration buttons
+#include "imu_calibration.h"    // the calibration rows
+#include "stw_calibration.h"
+#include "stw_cal_screen.h"
+#include "unit_convert.h"
 
 #include <Preferences.h>
 
@@ -118,62 +121,171 @@ extern "C" void update_ip_address(void)
     }
 }
 
-// ── Motion sensor (IMU) calibration, on the right of the panel ──────────
-// Shown only while an IMU is giving readings; the buttons start the same
-// guided steps as the web page (imu_cal_screen.cpp shows them full-screen).
-static lv_obj_t *ui_ImuGroup = NULL, *ui_ImuStatus = NULL;
+// ── Layout ───────────────────────────────────────────────────────────────
+// Two columns: the settings on the left, the calibrations on the right.
+// Positions are in pixels from the left edge and, for rows, down to the
+// middle of the row.
+static const int SET_LABEL_X = 24, SET_CTRL_X = 150;            // left column
+static const int SET_ROW_Y[] = {82, 138, 194, 250, 306, 362};   // IP, signal, scroll, sleep, rotate, brightness
+static const int CAL_DOT_X = 424, CAL_BTN_X = 462, CAL_BTN_W = 150, CAL_INFO_X = 626;
+static const int CAL_ROW_Y[] = {104, 214, 324};                 // level, compass, water speed
 
-static void imu_update_group(void)
+static void place(lv_obj_t *o, int x, int row_y)
 {
-    if (!ui_ImuGroup) return;
-    if (!imu_active()) { lv_obj_add_flag(ui_ImuGroup, LV_OBJ_FLAG_HIDDEN); return; }
-    lv_obj_clear_flag(ui_ImuGroup, LV_OBJ_FLAG_HIDDEN);
-    char b[96];
-    snprintf(b, sizeof(b), "Level: %s\nCompass: %s",
-             imu_cal_level_saved() ? "calibrated" : "not calibrated",
-             imu_cal_is_saved() ? "calibrated" : "not calibrated");
-    if (strcmp(lv_label_get_text(ui_ImuStatus), b) != 0) lv_label_set_text(ui_ImuStatus, b);
+    lv_obj_align(o, LV_ALIGN_LEFT_MID, x, row_y - SCREEN_HEIGHT / 2);
 }
 
-static void imu_build_group(lv_obj_t *parent)
+// ── Calibrations, in the right-hand column ──────────────────────────────
+// A row each: an indicator, the button that starts it (the guided steps are
+// shown full-screen by imu_cal_screen.cpp and stw_cal_screen.cpp), its state
+// and the present reading. The state is always in words too: the night
+// modes tint everything red, and not everyone can tell red from green.
+enum CalLight : uint8_t {
+    CAL_GREY,       // nothing to calibrate: no sensor, or nothing received
+    CAL_RED,        // not calibrated
+    CAL_AMBER,      // calibrated, but not in use or could be better
+    CAL_GREEN,      // calibrated and in use
+};
+struct CalRow { lv_obj_t *dot, *btn, *state, *info; };
+static CalRow ui_CalLevel, ui_CalCompass, ui_CalSpeed;
+
+static void set_text_if_changed(lv_obj_t *label, const char *s)
 {
-    ui_ImuGroup = lv_obj_create(parent);
-    lv_obj_remove_style_all(ui_ImuGroup);
-    lv_obj_set_size(ui_ImuGroup, 170, 220);
-    lv_obj_align(ui_ImuGroup, LV_ALIGN_RIGHT_MID, -14, 0);
-    lv_obj_clear_flag(ui_ImuGroup, LV_OBJ_FLAG_SCROLLABLE);
+    if (strcmp(lv_label_get_text(label), s) != 0) lv_label_set_text(label, s);
+}
 
-    lv_obj_t *t = lv_label_create(ui_ImuGroup);
-    lv_label_set_text(t, "Motion sensor (IMU)");
-    lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 0);
+static void cal_row_build(lv_obj_t *parent, CalRow &r, int row_y, const char *text, lv_event_cb_t cb)
+{
+    r.dot = lv_obj_create(parent);
+    lv_obj_remove_style_all(r.dot);
+    lv_obj_set_size(r.dot, 24, 24);
+    lv_obj_set_style_radius(r.dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(r.dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(r.dot, 2, 0);
+    lv_obj_set_style_border_color(r.dot, lv_color_hex(0x707070), 0);
+    lv_obj_clear_flag(r.dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);   // swipes go to the panel
+    place(r.dot, CAL_DOT_X, row_y);
 
-    struct { const char *txt; int y; lv_event_cb_t cb; } btns[2] = {
-        {"Calibrate level",   30, [](lv_event_t *) { imu_cal_start_level(); }},
-        {"Calibrate compass", 90, [](lv_event_t *) { imu_cal_start_compass(); }},
-    };
-    for (auto &b : btns) {
-        lv_obj_t *btn = lv_btn_create(ui_ImuGroup);
-        lv_obj_set_size(btn, 170, 50);
-        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, b.y);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(0x1E7CF0), 0);
-        lv_obj_add_event_cb(btn, b.cb, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *l = lv_label_create(btn);
-        lv_label_set_text(l, b.txt);
-        lv_obj_center(l);
+    r.btn = lv_btn_create(parent);
+    lv_obj_set_size(r.btn, CAL_BTN_W, 56);
+    lv_obj_set_style_bg_color(r.btn, lv_color_hex(0x1E7CF0), 0);
+    lv_obj_set_style_bg_color(r.btn, lv_color_hex(0x404040), LV_STATE_DISABLED);
+    lv_obj_add_event_cb(r.btn, cb, LV_EVENT_CLICKED, NULL);
+    place(r.btn, CAL_BTN_X, row_y);
+    lv_obj_t *l = lv_label_create(r.btn);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+
+    r.state = lv_label_create(parent);
+    lv_label_set_text(r.state, "");
+    lv_obj_set_style_text_color(r.state, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(r.state, LV_ALIGN_TOP_LEFT, CAL_INFO_X, row_y - 28);
+    r.info = lv_label_create(parent);
+    lv_label_set_text(r.info, "");
+    lv_obj_set_style_text_color(r.info, lv_color_hex(0xB0B0B0), 0);
+    lv_obj_align(r.info, LV_ALIGN_TOP_LEFT, CAL_INFO_X, row_y - 8);
+}
+
+static void cal_row_show(CalRow &r, CalLight light, bool can_start, const char *state, const char *info)
+{
+    static const uint32_t COLORS[] = {0x505050, 0xE53935, 0xFFB300, 0x2EBD4E};
+    const lv_color_t c = lv_color_hex(COLORS[light]);
+    if (lv_obj_get_style_bg_color(r.dot, 0).full != c.full) lv_obj_set_style_bg_color(r.dot, c, 0);
+    if (can_start == lv_obj_has_state(r.btn, LV_STATE_DISABLED)) {
+        if (can_start) lv_obj_clear_state(r.btn, LV_STATE_DISABLED);
+        else lv_obj_add_state(r.btn, LV_STATE_DISABLED);
     }
-    ui_ImuStatus = lv_label_create(ui_ImuGroup);
-    lv_label_set_text(ui_ImuStatus, "");
-    lv_obj_set_style_text_color(ui_ImuStatus, lv_color_hex(0xB0B0B0), 0);
-    lv_obj_align(ui_ImuStatus, LV_ALIGN_TOP_MID, 0, 152);
-    imu_update_group();
+    set_text_if_changed(r.state, state);
+    set_text_if_changed(r.info, info);
+}
+
+static void cal_update_imu(void)
+{
+    if (!imu_active()) {
+        const bool missing = imu_source() != IMU_SRC_NONE;
+        const char *state = missing ? "Sensor not found" : "No motion sensor";
+        const char *info = missing ? "Check its wiring" : "Choose one on the\nData Setup page";
+        cal_row_show(ui_CalLevel, CAL_GREY, false, state, info);
+        cal_row_show(ui_CalCompass, CAL_GREY, false, state, info);
+        return;
+    }
+    const ImuAttitude a = imu_ahrs_get();
+    char b[64];
+    b[0] = '\0';
+    if (!isnan(a.pitch_rad) && !isnan(a.roll_rad))
+        snprintf(b, sizeof(b), "Pitch %.1f\xC2\xB0\nRoll %.1f\xC2\xB0", a.pitch_rad * RAD_TO_DEG, a.roll_rad * RAD_TO_DEG);
+    const bool level = imu_cal_level_saved();
+    cal_row_show(ui_CalLevel, level ? CAL_GREEN : CAL_RED, true, level ? "Calibrated" : "Not calibrated", b);
+
+    ImuCalView v;
+    imu_cal_view(&v);
+    b[0] = '\0';
+    if (!isnan(a.heading_deg)) snprintf(b, sizeof(b), "Heading %03d\xC2\xB0 M", (int)lroundf(a.heading_deg) % 360);
+    if (!v.compass_saved) {
+        cal_row_show(ui_CalCompass, CAL_RED, true, "Not calibrated", b);
+    } else {                                        // same limits as the calibration's own check
+        const bool good = v.compass_err_pct < 3, fair = v.compass_err_pct < 6;
+        cal_row_show(ui_CalCompass, good ? CAL_GREEN : CAL_AMBER, true,
+                     good ? "Calibrated" : fair ? "Calibrated: fair fit" : "Calibrated: poor fit", b);
+    }
+}
+
+// The button always works here: points can be entered without a sensor
+static void cal_update_speed(void)
+{
+    const StwCurve c = stw_cal_saved();
+    const StwLive live = stw_cal_live();
+    char b[64] = "";
+    if (!isnan(live.raw)) {
+        const char *u = speed_unit_label();
+        if (c.n && c.on)
+            snprintf(b, sizeof(b), "Sensor %.1f %s\nShown %.1f %s", convert_speed(live.raw), u,
+                     convert_speed(stw_curve_eval(c, live.raw)), u);
+        else snprintf(b, sizeof(b), "Sensor %.1f %s", convert_speed(live.raw), u);
+    } else {
+        snprintf(b, sizeof(b), "No water speed\nreceived (0183)");
+    }
+    if (c.n == 0) {
+        const bool heard = stw_cal_available();
+        cal_row_show(ui_CalSpeed, heard ? CAL_RED : CAL_GREY, true, "Not calibrated", b);
+    } else if (!c.on) {
+        cal_row_show(ui_CalSpeed, CAL_AMBER, true, "Switched off", b);
+    } else {
+        char s[32];
+        snprintf(s, sizeof(s), "Calibrated: %d point%s", c.n, c.n == 1 ? "" : "s");
+        cal_row_show(ui_CalSpeed, c.n == 1 ? CAL_AMBER : CAL_GREEN, true, s, b);   // one point can't make a curve
+    }
+}
+
+static void cal_update(void)
+{
+    if (!ui_CalSpeed.dot) return;
+    cal_update_imu();
+    cal_update_speed();
+}
+
+static void cal_build(lv_obj_t *parent)
+{
+    cal_row_build(parent, ui_CalLevel, CAL_ROW_Y[0], "Calibrate level", [](lv_event_t *) { imu_cal_start_level(); });
+    cal_row_build(parent, ui_CalCompass, CAL_ROW_Y[1], "Calibrate compass", [](lv_event_t *) { imu_cal_start_compass(); });
+    cal_row_build(parent, ui_CalSpeed, CAL_ROW_Y[2], "Calibrate speed", [](lv_event_t *) { stw_cal_screen_open(); });
+    cal_update();
+}
+
+static void column_heading(lv_obj_t *parent, const char *text, int x)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(l, &inter_24, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, 18);
 }
 
 // Update all settings dropdowns to reflect current values
 // (in case they were changed via web interface while Settings screen is open)
 extern "C" void update_settings_values(void)
 {
-    imu_update_group();
+    cal_update();
 
     // Update IP address
     update_ip_address();
@@ -521,9 +633,7 @@ extern "C" void ui_Settings_screen_init(void)
     
     printf("Settings swipe events registered\n");
     
-    // Settings panel - circular for round display
     ui_SettingsPanel = lv_obj_create(ui_Settings);
-    // Full panel width; the controls are centred on it as in the 480 layout
     lv_obj_set_width(ui_SettingsPanel, LV_PCT(100));
     lv_obj_set_height(ui_SettingsPanel, LV_PCT(100));
     lv_obj_set_align(ui_SettingsPanel, LV_ALIGN_CENTER);
@@ -531,69 +641,56 @@ extern "C" void ui_Settings_screen_init(void)
     lv_obj_set_style_bg_color(ui_SettingsPanel, lv_color_hex(0x1A1A1A), 0);
     lv_obj_set_style_border_width(ui_SettingsPanel, 0, 0);
     lv_obj_set_style_radius(ui_SettingsPanel, 0, 0);  // Sharp corners (no rounding)
+    lv_obj_set_style_pad_all(ui_SettingsPanel, 0, 0);
     
     // Add swipe detection to panel as well
     lv_obj_add_event_cb(ui_SettingsPanel, swipe_up_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(ui_SettingsPanel, swipe_up_event_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(ui_SettingsPanel, swipe_up_event_cb, LV_EVENT_RELEASED, NULL);
     
-    // Title
-    lv_obj_t *title = lv_label_create(ui_SettingsPanel);
-    lv_label_set_text(title, "SETTINGS");  // All caps for emphasis
-    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(title, 0);
-    lv_obj_set_y(title, -195);
-    lv_obj_set_align(title, LV_ALIGN_CENTER);
-    // Make title slightly larger if built-in Montserrat fonts are available
-#if LV_FONT_MONTSERRAT_20
-    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
-#else
-    lv_obj_set_style_text_font(title, LV_FONT_DEFAULT, 0);
-#endif
-    
+    column_heading(ui_SettingsPanel, "SETTINGS", SET_LABEL_X);
+    column_heading(ui_SettingsPanel, "CALIBRATION", CAL_DOT_X);
+    lv_obj_t *divider = lv_obj_create(ui_SettingsPanel);
+    lv_obj_remove_style_all(divider);
+    lv_obj_set_size(divider, 1, 404);
+    lv_obj_set_style_bg_color(divider, lv_color_hex(0x505050), 0);
+    lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(divider, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(divider, LV_ALIGN_TOP_LEFT, 402, 22);
+
     // IP Address label title
     lv_obj_t *ip_title = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ip_title, "IP Address:");
     lv_obj_set_style_text_color(ip_title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ip_title, -40);
-    lv_obj_set_y(ip_title, -150);
-    lv_obj_set_align(ip_title, LV_ALIGN_CENTER);
+    place(ip_title, SET_LABEL_X, SET_ROW_Y[0]);
     
     // IP Address value
     ui_IPLabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_IPLabel, "Checking...");
     lv_obj_set_style_text_color(ui_IPLabel, lv_color_hex(0x00FF00), 0);
-    lv_obj_set_x(ui_IPLabel, 70);
-    lv_obj_set_y(ui_IPLabel, -150);
-    lv_obj_set_align(ui_IPLabel, LV_ALIGN_CENTER);
+    place(ui_IPLabel, SET_CTRL_X, SET_ROW_Y[0]);
 
     // AP credentials label (shown instead of RSSI when in AP mode)
     ui_APCredsLabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_APCredsLabel, "SSID: ESP32-7inchDisplay\nPass: 12345678");
     lv_obj_set_style_text_color(ui_APCredsLabel, lv_color_hex(0xFFAA00), 0);
     lv_obj_set_style_text_font(ui_APCredsLabel, &lv_font_montserrat_14, 0);
-    lv_obj_set_x(ui_APCredsLabel, 0);
-    lv_obj_set_y(ui_APCredsLabel, -105);
-    lv_obj_set_align(ui_APCredsLabel, LV_ALIGN_CENTER);
+    place(ui_APCredsLabel, SET_LABEL_X, SET_ROW_Y[1]);
     lv_label_set_long_mode(ui_APCredsLabel, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(ui_APCredsLabel, 260);
+    lv_obj_set_width(ui_APCredsLabel, 360);
     lv_obj_add_flag(ui_APCredsLabel, LV_OBJ_FLAG_HIDDEN);
     
     // WiFi Signal Strength row
     ui_RSSITitle = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_RSSITitle, "WiFi Signal:");
     lv_obj_set_style_text_color(ui_RSSITitle, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ui_RSSITitle, -110);
-    lv_obj_set_y(ui_RSSITitle, -105);
-    lv_obj_set_align(ui_RSSITitle, LV_ALIGN_CENTER);
+    place(ui_RSSITitle, SET_LABEL_X, SET_ROW_Y[1]);
     
     // RSSI bar
     ui_RSSIBar = lv_bar_create(ui_SettingsPanel);
-    lv_obj_set_width(ui_RSSIBar, 120);
+    lv_obj_set_width(ui_RSSIBar, 110);
     lv_obj_set_height(ui_RSSIBar, 14);
-    lv_obj_set_x(ui_RSSIBar, 20);
-    lv_obj_set_y(ui_RSSIBar, -105);
-    lv_obj_set_align(ui_RSSIBar, LV_ALIGN_CENTER);
+    place(ui_RSSIBar, SET_CTRL_X, SET_ROW_Y[1]);
     lv_bar_set_range(ui_RSSIBar, 0, 100);
     lv_bar_set_value(ui_RSSIBar, 0, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(ui_RSSIBar, lv_color_hex(0x333333), LV_PART_MAIN);
@@ -606,25 +703,19 @@ extern "C" void ui_Settings_screen_init(void)
     ui_RSSILabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_RSSILabel, "--");
     lv_obj_set_style_text_color(ui_RSSILabel, lv_color_hex(0x808080), 0);
-    lv_obj_set_x(ui_RSSILabel, 150);
-    lv_obj_set_y(ui_RSSILabel, -105);
-    lv_obj_set_align(ui_RSSILabel, LV_ALIGN_CENTER);
+    place(ui_RSSILabel, SET_CTRL_X + 122, SET_ROW_Y[1]);
     
     // Auto-scroll dropdown
     ui_AutoScrollLabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_AutoScrollLabel, "Auto-scroll:");
     lv_obj_set_style_text_color(ui_AutoScrollLabel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ui_AutoScrollLabel, -80);
-    lv_obj_set_y(ui_AutoScrollLabel, -5);
-    lv_obj_set_align(ui_AutoScrollLabel, LV_ALIGN_CENTER);
+    place(ui_AutoScrollLabel, SET_LABEL_X, SET_ROW_Y[2]);
 
     ui_AutoScrollDrop = lv_dropdown_create(ui_SettingsPanel);
     lv_dropdown_set_options(ui_AutoScrollDrop, "Off\n5s\n10s\n30s\n60s");
-    lv_obj_set_width(ui_AutoScrollDrop, 140);
-    lv_obj_set_height(ui_AutoScrollDrop, 32);
-    lv_obj_set_x(ui_AutoScrollDrop, 40);
-    lv_obj_set_y(ui_AutoScrollDrop, -5);
-    lv_obj_set_align(ui_AutoScrollDrop, LV_ALIGN_CENTER);
+    lv_obj_set_width(ui_AutoScrollDrop, 190);
+    lv_obj_set_height(ui_AutoScrollDrop, 40);
+    place(ui_AutoScrollDrop, SET_CTRL_X, SET_ROW_Y[2]);
 
     // Set current selection from persisted value
     extern uint16_t auto_scroll_sec;
@@ -659,17 +750,13 @@ extern "C" void ui_Settings_screen_init(void)
     ui_ScreenOffLabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_ScreenOffLabel, "Screen Sleep:");
     lv_obj_set_style_text_color(ui_ScreenOffLabel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ui_ScreenOffLabel, -100);
-    lv_obj_set_y(ui_ScreenOffLabel, 45);
-    lv_obj_set_align(ui_ScreenOffLabel, LV_ALIGN_CENTER);
+    place(ui_ScreenOffLabel, SET_LABEL_X, SET_ROW_Y[3]);
 
     ui_ScreenOffDrop = lv_dropdown_create(ui_SettingsPanel);
     lv_dropdown_set_options(ui_ScreenOffDrop, "Always on\n1 min\n5 min\n10 min\n30 min");
-    lv_obj_set_width(ui_ScreenOffDrop, 140);
-    lv_obj_set_height(ui_ScreenOffDrop, 32);
-    lv_obj_set_x(ui_ScreenOffDrop, 40);
-    lv_obj_set_y(ui_ScreenOffDrop, 45);
-    lv_obj_set_align(ui_ScreenOffDrop, LV_ALIGN_CENTER);
+    lv_obj_set_width(ui_ScreenOffDrop, 190);
+    lv_obj_set_height(ui_ScreenOffDrop, 40);
+    place(ui_ScreenOffDrop, SET_CTRL_X, SET_ROW_Y[3]);
 
     // Set current selection from persisted value
     {
@@ -706,16 +793,12 @@ extern "C" void ui_Settings_screen_init(void)
     lv_obj_t *rotate_label = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(rotate_label, "Rotate 180\xC2\xB0:");
     lv_obj_set_style_text_color(rotate_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(rotate_label, -100);
-    lv_obj_set_y(rotate_label, 95);
-    lv_obj_set_align(rotate_label, LV_ALIGN_CENTER);
+    place(rotate_label, SET_LABEL_X, SET_ROW_Y[4]);
 
     ui_RotateSwitch = lv_switch_create(ui_SettingsPanel);
     lv_obj_set_width(ui_RotateSwitch, 60);
     lv_obj_set_height(ui_RotateSwitch, 30);
-    lv_obj_set_x(ui_RotateSwitch, 0);
-    lv_obj_set_y(ui_RotateSwitch, 95);
-    lv_obj_set_align(ui_RotateSwitch, LV_ALIGN_CENTER);
+    place(ui_RotateSwitch, SET_CTRL_X, SET_ROW_Y[4]);
     if (display_rotate_180) lv_obj_add_state(ui_RotateSwitch, LV_STATE_CHECKED);
 
     // Event handler: persist, then let loop() apply the rotation. Rotating
@@ -738,21 +821,15 @@ extern "C" void ui_Settings_screen_init(void)
     ui_BrightnessLevelLabel = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(ui_BrightnessLevelLabel, "Brightness:");
     lv_obj_set_style_text_color(ui_BrightnessLevelLabel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ui_BrightnessLevelLabel, -90);
-    lv_obj_set_y(ui_BrightnessLevelLabel, 145);
-    lv_obj_set_align(ui_BrightnessLevelLabel, LV_ALIGN_CENTER);
+    place(ui_BrightnessLevelLabel, SET_LABEL_X, SET_ROW_Y[5]);
 
     ui_BrightnessSliderWidget = lv_slider_create(ui_SettingsPanel);
-    lv_obj_set_width(ui_BrightnessSliderWidget, 100);
-    lv_obj_set_x(ui_BrightnessSliderWidget, 25);
-    lv_obj_set_y(ui_BrightnessSliderWidget, 145);
-    lv_obj_set_align(ui_BrightnessSliderWidget, LV_ALIGN_CENTER);
+    lv_obj_set_width(ui_BrightnessSliderWidget, 150);
+    place(ui_BrightnessSliderWidget, SET_CTRL_X + 8, SET_ROW_Y[5]);
 
     ui_BrightnessPctLabel = lv_label_create(ui_SettingsPanel);
     lv_obj_set_style_text_color(ui_BrightnessPctLabel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_x(ui_BrightnessPctLabel, 120);
-    lv_obj_set_y(ui_BrightnessPctLabel, 145);
-    lv_obj_set_align(ui_BrightnessPctLabel, LV_ALIGN_CENTER);
+    place(ui_BrightnessPctLabel, SET_CTRL_X + 182, SET_ROW_Y[5]);
 
     if (is_board_v4()) {
         // V4: unified slider 10-200
@@ -808,15 +885,14 @@ extern "C" void ui_Settings_screen_init(void)
         set_brightness_level((uint8_t)val);
     }, LV_EVENT_VALUE_CHANGED, NULL);
 
-    // Motion sensor calibration buttons (right-hand side)
-    imu_build_group(ui_SettingsPanel);
+    cal_build(ui_SettingsPanel);
 
     // Instruction text
     lv_obj_t *instruction = lv_label_create(ui_SettingsPanel);
     lv_label_set_text(instruction, "Swipe up to return");
     lv_obj_set_style_text_color(instruction, lv_color_hex(0x808080), 0);
     lv_obj_set_x(instruction, 0);
-    lv_obj_set_y(instruction, 195);
+    lv_obj_set_y(instruction, 218);
     lv_obj_set_align(instruction, LV_ALIGN_CENTER);
 
     // Set current selection from persisted value

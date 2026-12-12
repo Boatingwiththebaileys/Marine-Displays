@@ -37,6 +37,10 @@ String   nmea_demo_n2k_status();         // for the Data Setup page
 void     nmea_demo_start_0183(NmeaDemo0183Handler handler);
 void     nmea_demo_stop_0183();
 bool     nmea_demo_0183_running();
+// For the water speed calibration (stw_calibration.cpp): the boat steers one
+// way (leg 1) or the opposite way (leg 2) at the step-th of a few speeds, with
+// a paddlewheel that reads wrong in the NMEA 0183 output. Leg 0: as usual.
+void     nmea_demo_speed_run(int leg, int step);
 int      nmea_demo_sentence_count();     // different sentence types generated
 
 #endif // NMEA_DEMO_H

@@ -326,6 +326,13 @@ static void sim_init() {
     }
 }
 
+// Water speed calibration run (nmea_demo_speed_run)
+static volatile int run_leg = 0, run_step = 0;
+void nmea_demo_speed_run(int leg, int step) { run_step = step; run_leg = leg; }
+static const float RUN_SPEEDS_KN[] = {3.0f, 5.0f, 6.5f, 8.0f, 9.5f};
+static const int   RUN_SPEED_COUNT = sizeof(RUN_SPEEDS_KN) / sizeof(RUN_SPEEDS_KN[0]);
+static const float RUN_HEADING = 40.0f;
+
 static void sim_step(float dt) {
     using namespace scenario;
     S.t += dt;
@@ -362,11 +369,20 @@ static void sim_step(float dt) {
 
     // ── Speed, course and position ────────────────────────────────────────
     float stw_target = f > 0 ? 1.2f + (TOP_SPEED_KN - 1.2f) * powf(f, 1.4f) : 1.0f;
-    S.stw_kn = approach(S.stw_kn, stw_target, 10.0f, dt);
+    const int leg = run_leg;
+    if (leg) stw_target = RUN_SPEEDS_KN[run_step < RUN_SPEED_COUNT ? run_step : RUN_SPEED_COUNT - 1];
+    S.stw_kn = approach(S.stw_kn, stw_target, leg ? 3.0f : 10.0f, dt);
 
     S.loop_course = norm360(S.loop_course + 360.0f / (LOOP_MINUTES * 60.0f) * dt);
     S.prev_heading = S.heading;
-    S.heading = norm360(S.loop_course + S.course_offset.step(dt));
+    const float offset = S.course_offset.step(dt);
+    if (leg) {                                           // turn to the leg's heading at 10 degrees a second
+        const float err = norm180(RUN_HEADING + (leg == 2 ? 180.0f : 0.0f) - S.heading);
+        S.heading = norm360(S.heading + fmaxf(-10.0f * dt, fminf(10.0f * dt, err)));
+        S.loop_course = norm360(S.heading - offset);     // the loop carries on from here afterwards
+    } else {
+        S.heading = norm360(S.loop_course + offset);
+    }
     float dh = norm180(S.heading - S.prev_heading);
     S.rot_dps = approach(S.rot_dps, dh / dt, 1.5f, dt);
     S.rudder = approach(S.rudder, fmaxf(-30.0f, fminf(30.0f, S.rot_dps * 8.0f)) + frand(-0.3f, 0.3f), 1.0f, dt);
@@ -919,7 +935,9 @@ static void nmea_vwr() {                                 // Apparent wind, 0-180
 }
 
 static void nmea_vhw() {                                 // Speed through water and heading
-    out0183("VWVHW,%.1f,T,%.1f,M,%.1f,N,%.1f,K", S.heading, mag_heading(), S.stw_kn, S.stw_kn * 1.852f);
+    // In a calibration run the paddlewheel reads 15% low when slow, 4% low when fast
+    const float kn = run_leg ? S.stw_kn * (0.80f + 0.0168f * fminf(S.stw_kn, 10.0f)) : S.stw_kn;
+    out0183("VWVHW,%.1f,T,%.1f,M,%.2f,N,%.2f,K", S.heading, mag_heading(), kn, kn * 1.852f);
 }
 
 static void nmea_mtw() { out0183("YXMTW,%.1f,C", S.sea.value); }     // Water temperature

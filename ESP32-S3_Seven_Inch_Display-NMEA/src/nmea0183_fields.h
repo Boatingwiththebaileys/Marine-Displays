@@ -18,6 +18,14 @@
 #define N0183_FIELD_FIRST 1000
 #define N0183_FIELD_LAST  1199
 
+// The fields the water speed calibration reads (stw_calibration.cpp)
+enum : uint16_t {
+    N0183_ID_HDG = 1030, N0183_ID_HDM = 1035, N0183_ID_HDT = 1037,
+    N0183_ID_RMC_SOG = 1072, N0183_ID_RMC_COG = 1073,
+    N0183_ID_VHW_HDG_T = 1090, N0183_ID_VHW_HDG_M = 1091,
+    N0183_ID_VTG_COG = 1096, N0183_ID_VTG_SOG = 1098,
+};
+
 struct N0183FieldInfo {
     uint16_t    id;
     const char* sentence;   // "RMC"

@@ -40,6 +40,8 @@ SET_LOOP_TASK_STACK_SIZE(32 * 1024);
 #include "nmea0183_fields.h"
 #include "imu_i2c.h"
 #include "imu_cal_screen.h"
+#include "stw_calibration.h"
+#include "stw_cal_screen.h"
 #include "gauge_number_display.h"
 #include "graph_display.h"
 #include "position_display.h"
@@ -1492,6 +1494,7 @@ void setup() {
     Serial.flush();
     enable_nmea2000();
 
+    stw_cal_begin();           // before NMEA 0183: it corrects its water speeds
     // NMEA 0183 on the RS485 terminal (if switched on in Data Setup)
     nmea0183_begin();
 
@@ -1515,6 +1518,8 @@ void loop() {
     // Same task as the touch screen and IO expander, which share the bus.
     imu_loop();
     imu_cal_screen_update();   // the calibration steps on the display, while one is running
+    stw_cal_loop();            // water speed: the automatic calibration, and its screen
+    stw_cal_screen_update();
     poll_wifi_scan();   // collect background WiFi scan results without blocking
     wifi_keepalive();   // rejoin WiFi if the connection is lost
 
