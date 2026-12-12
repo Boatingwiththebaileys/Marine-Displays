@@ -8,6 +8,12 @@
 // each checksum, and keeps the most recent ones for the web page's traffic
 // window. Settings apply immediately (no reboot). "Demonstration" feeds made-up
 // sentences from nmea_demo through the same path instead of a serial port.
+//
+// The sensor port is a second input, alongside any of those: the board's
+// "Sensor AD" connector (GPIO6), for a small GPS module with a 3.3 V serial
+// output. Each port's stream is split into sentences on its own, then both go
+// to the same parser. The sensor port only fills gaps: its sentences of a type
+// the first input is also sending are logged but not used.
 
 #ifndef NMEA0183_H
 #define NMEA0183_H
@@ -24,6 +30,8 @@ struct Nmea0183Settings {
     uint8_t  port = NMEA0183_PORT_OFF;
     uint32_t baud = 4800;      // NMEA 0183 standard; 38400 for "high speed"/AIS
     bool auto_reconnect = true; // reopen the port when data stops (see nmea0183.cpp)
+    bool     sensor_on   = false; // Sensor AD connector: UART2, RX GPIO6, receive only
+    uint32_t sensor_baud = 9600;  // what most small GPS modules start up with
 };
 
 void nmea0183_load(Nmea0183Settings& s);
@@ -36,7 +44,8 @@ const char* nmea0183_port_name(uint8_t port);
 void nmea0183_begin();                          // at boot: load and start
 void nmea0183_apply(const Nmea0183Settings& s); // save, then restart the reader
 
-String nmea0183_status();                       // human-readable state
+String nmea0183_status();                       // serial port / demonstration, human-readable
+String nmea0183_sensor_status();                // the same for the sensor port
 // Traffic log as JSON: sentences with sequence number > since, plus counters.
 String nmea0183_log_json(uint32_t since);
 

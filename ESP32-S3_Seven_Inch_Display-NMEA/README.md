@@ -40,6 +40,7 @@ Differences from the 4 inch board:
 - **One device per value** — two GPSs or two depth sounders no longer take turns on the same value. The **Data Sources** page (`/sources`) lists which device and instance each NMEA 2000 value comes from, and any others sending it.
 - **Second tank, battery and engine** — instance 1 now has its own fields for fuel, water and waste tanks, battery charge and temperature, and engine 2's boost, trim, load, torque, exhaust and gearbox.
 - **NMEA 0183** — added a new NMEA0183 data source accepting 29 sentence types from the onboard RS485 interface (UART1, RX GPIO15, TX GPIO16). Note this expects differential signal (i.e. NMEA0183 over RS422)
+- **Sensor port for a small GPS** — a second NMEA0183 input on the Sensor AD connector (UART2, RX GPIO6, 3.3 V serial), read at the same time as the RS485 interface
 - **ICM-20948 motion sensor** — a [9-degree-of-freedom IMU from Adafruit](https://www.adafruit.com/product/4554) is added on the touch screen's I2C bus as a demo sensor. Madgwick sensor fusion gives heading, pitch, roll and rate of turn, and includes level and compass calibration pages.
 - **Demonstration data for every source** — a simulated twin-engine boat feeds synthetic NMEA 2000, NMEA 0183 and I2C for setup and testing. 
 
@@ -94,6 +95,23 @@ You can either put an isolated RS-422/RS-485 repeater (or an opto-isolated NMEA 
 ### Termination jumper
 
 If you're only listening to NMEA 0183 at standard 4800 baud (or 38400 baud for AIS), set the onboard RS-485 termination jumper to NC (disconnected) unless your board sits at the physical end of a long high-speed bus that requires 120 Ω termination.
+
+## Connecting a GPS module to the Sensor port
+
+The display can read a second NMEA0183 stream from a small GPS module wired to the 3-pin **Sensor AD** connector, at the same time as the RS485 interface:
+
+| Sensor AD pin | GPS module |
+| --- | --- |
+| 1 - 3V3 | Power (module must run from 3.3 V) |
+| 2 - GND | GND |
+| 3 - AD (GPIO6) | TX |
+
+Turn it on under **Data Setup > NMEA 0183 > Sensor port** and pick the module's baud rate (usually 9600). The traffic window marks its sentences with `[Sensor]`, and the RS485 interface's with `[Serial]`.
+
+The Sensor port only fills in the sentence types the RS485 interface isn't sending, so two GPSs don't take turns on the same value. If RS485 stops sending a type for 10 seconds, the Sensor port's is used until it comes back.
+
+> [!WARNING]
+> **Only connect 3.3 V serial (TTL) here.** The AD pin goes straight to the ESP32-S3 with no protection, so a 5 V, RS232 or boat NMEA0183 signal can destroy the display.
 
 ## Connecting to NMEA2000
 

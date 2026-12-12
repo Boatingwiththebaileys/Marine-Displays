@@ -21,6 +21,11 @@ static const char* PREFS_NS = "nmea0183";
 static const int RS485_RX_PIN = 15;
 static const int RS485_TX_PIN = 16;
 
+// "Sensor AD" connector (J8: 3V3, GND, AD). Its AD pin goes straight to the
+// ESP32-S3's GPIO6, with nothing in between: 3.3 V logic only. The UART driver
+// turns the pin's pull-up on, so with nothing connected it reads as idle.
+static const int SENSOR_RX_PIN = 6;
+
 // UART driver receive buffer. 38400 baud is ~3.8 KB/s, so this covers about
 // half a second of the reader task not running.
 static const size_t N0183_UART_RX_BUF = 2048;
@@ -37,11 +42,13 @@ enum : uint8_t {
     N0183_CK_BAD  = 2,   // checksum present but wrong
     N0183_CK_JUNK = 3,   // not a sentence: wrong baud, swapped A/B, or noise
     N0183_CK_INFO = 4,   // a note from the display itself (port opened etc.)
+    N0183_CK_SKIP = 5,   // good, but not used: the serial port sends this type too
 };
 
 struct LogEntry {
     uint32_t seq;
     uint8_t  kind;
+    uint8_t  port;       // PORT_MAIN or PORT_SENSOR
     char     text[N0183_LINE_MAX];
 };
 
@@ -52,17 +59,35 @@ static LogEntry*         g_log = nullptr;      // ring of N0183_LOG_LINES, in PS
 static uint32_t          g_seq = 0;            // sequence number of the newest entry
 static SemaphoreHandle_t g_log_mutex = nullptr;
 
-static volatile uint32_t st_sentences = 0;
-static volatile uint32_t st_bad = 0;
-static volatile uint32_t st_junk = 0;
-static volatile uint32_t st_bytes = 0;
-static volatile uint32_t st_last_sentence_ms = 0;
-static volatile uint32_t st_last_junk_ms = 0;
-static volatile uint32_t st_opened_ms = 0;
+// The two inputs: the serial port (or demonstration data), and the sensor port.
+enum : uint8_t { PORT_MAIN = 0, PORT_SENSOR = 1, PORT_COUNT = 2 };
+
+// Different sentence types kept per port ("GGA", "MWV"...), for the status line
+static const int N0183_MAX_TYPES = 48;
+
+// A sensor port sentence is only used if PORT_MAIN hasn't sent a good one of
+// the same type for this long. Long enough to span a talker's slow sentences,
+// and short enough for the sensor port to take over when that talker stops.
+static const uint32_t N0183_TYPE_OWNED_MS = 10000;
+
+// Each port has its own, including the line being received: the streams are
+// only mixed as whole sentences. Written by one task at a time (the reader, or
+// the demonstration for PORT_MAIN), read by the web page.
+struct PortState {
+    volatile uint32_t sentences, bad, junk, bytes;
+    volatile uint32_t last_sentence_ms, last_junk_ms, last_byte_ms, opened_ms;
+    char         types[N0183_MAX_TYPES][4];
+    volatile uint32_t type_ms[N0183_MAX_TYPES];   // when each type last arrived
+    volatile int type_count;
+    bool   open;
+    char   line[N0183_LINE_MAX];
+    size_t len;
+    bool   garbage;
+};
+static PortState ports[PORT_COUNT];
 
 static TaskHandle_t  task_handle = nullptr;
 static volatile bool task_run = false;
-static bool          uart_open = false;
 
 // ── Settings (own NVS namespace) ────────────────────────────────────────
 bool nmea0183_valid_baud(uint32_t baud) {
@@ -87,10 +112,13 @@ void nmea0183_load(Nmea0183Settings& s) {
         s.port = p.getUChar("port", NMEA0183_PORT_OFF);
         s.baud = p.getULong("baud", 4800);
         s.auto_reconnect = p.getBool("reconnect", true);
+        s.sensor_on = p.getBool("sensor", false);
+        s.sensor_baud = p.getULong("sensorbaud", 9600);
         p.end();
     }
     if (s.port > NMEA0183_PORT_DEMO) s.port = NMEA0183_PORT_OFF;
     if (!nmea0183_valid_baud(s.baud)) s.baud = 4800;
+    if (!nmea0183_valid_baud(s.sensor_baud)) s.sensor_baud = 9600;
 }
 
 void nmea0183_save(const Nmea0183Settings& s) {
@@ -102,6 +130,8 @@ void nmea0183_save(const Nmea0183Settings& s) {
     p.putUChar("port", s.port);
     p.putULong("baud", s.baud);
     p.putBool("reconnect", s.auto_reconnect);
+    p.putBool("sensor", s.sensor_on);
+    p.putULong("sensorbaud", s.sensor_baud);
     p.end();
 }
 
@@ -114,7 +144,7 @@ const Nmea0183Settings& nmea0183_settings() {
 }
 
 // ── Traffic log ─────────────────────────────────────────────────────────
-static void log_add(uint8_t kind, const char* text, size_t len) {
+static void log_add(uint8_t port, uint8_t kind, const char* text, size_t len) {
     if (!g_log || !g_log_mutex) return;
     if (len > N0183_LINE_MAX - 1) len = N0183_LINE_MAX - 1;
     xSemaphoreTake(g_log_mutex, portMAX_DELAY);
@@ -122,21 +152,22 @@ static void log_add(uint8_t kind, const char* text, size_t len) {
     LogEntry& e = g_log[seq % N0183_LOG_LINES];
     e.seq = seq;
     e.kind = kind;
+    e.port = port;
     memcpy(e.text, text, len);
     e.text[len] = '\0';
     g_seq = seq;
     xSemaphoreGive(g_log_mutex);
 }
 
-static void log_info(const char* fmt, ...) {
+static void log_info(uint8_t port, const char* fmt, ...) {
     char tmp[N0183_LINE_MAX];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
     va_end(ap);
     if (n < 0) return;
-    log_add(N0183_CK_INFO, tmp, strlen(tmp));
-    Serial.printf("[0183] %s\n", tmp);
+    log_add(port, N0183_CK_INFO, tmp, strlen(tmp));
+    Serial.printf("[0183] %s%s\n", port == PORT_SENSOR ? "Sensor port: " : "", tmp);
 }
 
 static int hex_val(char c) {
@@ -146,29 +177,40 @@ static int hex_val(char c) {
     return -1;
 }
 
-// Different sentence types seen since the port opened ("GGA", "MWV"...), for
-// the status line. Only the active source's task writes these.
-static const int N0183_MAX_TYPES = 48;
-static char             seen_types[N0183_MAX_TYPES][4];
-static volatile int     seen_count = 0;
-
-static void note_type(const char* line, size_t len) {
-    // Address field: "$GPGGA," -> talker "GP" + type "GGA". Proprietary
-    // sentences ("$PGRME,") have no talker, so keep their first 3 letters.
+// The 3-letter type in a sentence's address field: "$GPGGA," -> talker "GP" +
+// type "GGA". Proprietary sentences ("$PGRME,") have no talker, so it's their
+// first 3 letters. Null if there isn't one.
+static const char* sentence_type(const char* line, size_t len) {
     const char* comma = (const char*)memchr(line, ',', len);
     size_t alen = comma ? (size_t)(comma - line) - 1 : len - 1;
-    if (alen < 3) return;
-    const char* t = (line[1] == 'P') ? line + 2 : line + 1 + alen - 3;
-    for (int i = 0; i < seen_count; ++i)
-        if (memcmp(seen_types[i], t, 3) == 0) return;
-    if (seen_count >= N0183_MAX_TYPES) return;
-    memcpy(seen_types[seen_count], t, 3);
-    seen_types[seen_count][3] = '\0';
-    seen_count = seen_count + 1;
+    if (alen < 3) return nullptr;
+    return (line[1] == 'P') ? line + 2 : line + 1 + alen - 3;
+}
+
+static void note_type(PortState& ps, const char* t, uint32_t now) {
+    for (int i = 0; i < ps.type_count; ++i)
+        if (memcmp(ps.types[i], t, 3) == 0) { ps.type_ms[i] = now; return; }
+    if (ps.type_count >= N0183_MAX_TYPES) return;
+    memcpy(ps.types[ps.type_count], t, 3);
+    ps.types[ps.type_count][3] = '\0';
+    ps.type_ms[ps.type_count] = now;
+    ps.type_count = ps.type_count + 1;   // last, as other tasks read the list
+}
+
+// Is the serial port (or the demonstration) sending this sentence type?
+static bool main_port_sends(const char* t) {
+    const PortState& mp = ports[PORT_MAIN];
+    for (int i = 0; i < mp.type_count; ++i)
+        if (memcmp(mp.types[i], t, 3) == 0) {
+            const uint32_t seen = mp.type_ms[i];   // before the clock: another task may update it
+            return millis() - seen < N0183_TYPE_OWNED_MS;
+        }
+    return false;
 }
 
 // Classify one received line, update the counters and log it.
-static void finish_line(const char* line, size_t len, bool had_garbage) {
+static void finish_line(uint8_t port, const char* line, size_t len, bool had_garbage) {
+    PortState& ps = ports[port];
     uint8_t kind;
     if (had_garbage || len < 6 || (line[0] != '$' && line[0] != '!')) {
         kind = N0183_CK_JUNK;
@@ -191,14 +233,20 @@ static void finish_line(const char* line, size_t len, bool had_garbage) {
 
     uint32_t now = millis();
     if (kind == N0183_CK_JUNK) {
-        st_junk = st_junk + 1;
-        st_last_junk_ms = now;
+        ps.junk = ps.junk + 1;
+        ps.last_junk_ms = now;
     } else {
-        st_sentences = st_sentences + 1;
-        if (kind == N0183_CK_BAD) st_bad = st_bad + 1;
-        else { st_last_sentence_ms = now; note_type(line, len); }
+        ps.sentences = ps.sentences + 1;
+        if (kind == N0183_CK_BAD) ps.bad = ps.bad + 1;
+        else {
+            ps.last_sentence_ms = now;
+            if (const char* t = sentence_type(line, len)) {
+                note_type(ps, t, now);
+                if (port == PORT_SENSOR && main_port_sends(t)) kind = N0183_CK_SKIP;
+            }
+        }
     }
-    log_add(kind, line, len);
+    log_add(port, kind, line, len);
     // Values for the displays: from sentences with a good checksum, or none
     if (kind == N0183_CK_OK || kind == N0183_CK_NONE) n0183_parse_sentence(line, len);
 }
@@ -211,11 +259,12 @@ static void finish_line(const char* line, size_t len, bool had_garbage) {
 // 5 s, 10 s, 20 s, 40 s, then every 60 s. The first byte that arrives resets
 // the wait. Unreadable data (wrong baud, swapped A/B) still counts as data:
 // reopening can't fix that, so the port is left alone.
+// Only the RS485 port does this. The sensor port is a plain input pin with a
+// short lead: a GPS plugged in later is heard without reopening anything.
 static const uint32_t RECONNECT_SILENCE_MS = 10000;
 static const uint32_t RECONNECT_FIRST_MS   = 5000;
 static const uint32_t RECONNECT_MAX_MS     = 60000;
 
-static volatile uint32_t st_last_byte_ms = 0;
 static volatile uint32_t rc_attempts = 0;      // reopen attempts since data stopped
 static volatile uint32_t rc_next_ms = 0;       // when the next attempt is due
 static bool demo_active = false;
@@ -223,68 +272,92 @@ static bool demo_active = false;
 static void uart_begin() {
     Serial1.setRxBufferSize(N0183_UART_RX_BUF);   // must come before begin()
     Serial1.begin(settings.baud, SERIAL_8N1, RS485_RX_PIN, RS485_TX_PIN);
-    uart_open = true;
+    ports[PORT_MAIN].open = true;
+}
+
+static void sensor_uart_begin() {
+    Serial2.setRxBufferSize(N0183_UART_RX_BUF);
+    // Always give the RX pin: UART2's default pins are GPIO19/20, the CAN port
+    Serial2.begin(settings.sensor_baud, SERIAL_8N1, SENSOR_RX_PIN, -1);
+    ports[PORT_SENSOR].open = true;
+}
+
+static void uarts_end() {
+    if (ports[PORT_MAIN].open)   Serial1.end();
+    if (ports[PORT_SENSOR].open) Serial2.end();
+    ports[PORT_MAIN].open = ports[PORT_SENSOR].open = false;
+}
+
+// Split received bytes into lines, keeping an unfinished one for next time
+static void take_bytes(uint8_t port, const uint8_t* buf, size_t n) {
+    PortState& ps = ports[port];
+    for (size_t i = 0; i < n; ++i) {
+        char c = (char)buf[i];
+        if (c == '\r' || c == '\n') {
+            if (ps.len) finish_line(port, ps.line, ps.len, ps.garbage);
+            ps.len = 0;
+            ps.garbage = false;
+            continue;
+        }
+        if (ps.len >= (size_t)N0183_LINE_MAX - 1) {   // too long to be a sentence
+            finish_line(port, ps.line, ps.len, true);
+            ps.len = 0;
+            ps.garbage = false;
+        }
+        if ((uint8_t)c < 0x20 || (uint8_t)c > 0x7E) {
+            ps.garbage = true;
+            c = '?';
+        }
+        ps.line[ps.len++] = c;
+    }
+}
+
+// Read what has arrived on one port, up to one buffer. False if nothing had.
+static bool read_port(uint8_t port, HardwareSerial& uart) {
+    uint8_t buf[128];
+    int avail = uart.available();
+    if (avail <= 0) return false;
+    size_t n = uart.read(buf, avail < (int)sizeof(buf) ? (size_t)avail : sizeof(buf));
+    ports[port].bytes = ports[port].bytes + n;
+    ports[port].last_byte_ms = millis();
+    take_bytes(port, buf, n);
+    return true;
 }
 
 static void reader_task(void*) {
-    char line[N0183_LINE_MAX];
-    size_t len = 0;
-    bool garbage = false;
-    uint8_t buf[128];
+    PortState& mp = ports[PORT_MAIN];
     uint32_t wait_ms = RECONNECT_FIRST_MS;
 
     while (task_run) {
         uint32_t now = millis();
-        int avail = Serial1.available();
+        bool busy = ports[PORT_SENSOR].open && read_port(PORT_SENSOR, Serial2);
 
-        if (avail <= 0) {
+        if (mp.open && read_port(PORT_MAIN, Serial1)) {
+            busy = true;
+            if (rc_attempts) {
+                log_info(PORT_MAIN, "Data is back after %lu reconnect attempt%s", (unsigned long)rc_attempts, rc_attempts == 1 ? "" : "s");
+                rc_attempts = 0;
+                wait_ms = RECONNECT_FIRST_MS;
+            }
+        } else if (mp.open) {
             // Silent port: reopen it, with a growing wait between attempts
-            uint32_t since = st_last_byte_ms ? st_last_byte_ms : st_opened_ms;
+            uint32_t since = mp.last_byte_ms ? mp.last_byte_ms : mp.opened_ms;
             if (settings.auto_reconnect && now - since >= RECONNECT_SILENCE_MS &&
                 (rc_attempts == 0 || (int32_t)(now - rc_next_ms) >= 0)) {
                 Serial1.end();
                 uart_begin();
-                len = 0;
-                garbage = false;
+                mp.len = 0;
+                mp.garbage = false;
                 rc_attempts = rc_attempts + 1;
                 rc_next_ms = now + wait_ms;
-                log_info("No data for %lu s: reopened the port (attempt %lu, next in %lu s)",
+                log_info(PORT_MAIN, "No data for %lu s: reopened the port (attempt %lu, next in %lu s)",
                          (unsigned long)((now - since) / 1000), (unsigned long)rc_attempts,
                          (unsigned long)(wait_ms / 1000));
                 wait_ms = wait_ms * 2 > RECONNECT_MAX_MS ? RECONNECT_MAX_MS : wait_ms * 2;
             }
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
         }
-
-        size_t n = Serial1.read(buf, avail < (int)sizeof(buf) ? (size_t)avail : sizeof(buf));
-        st_bytes = st_bytes + n;
-        st_last_byte_ms = now;
-        if (rc_attempts) {
-            log_info("Data is back after %lu reconnect attempt%s", (unsigned long)rc_attempts, rc_attempts == 1 ? "" : "s");
-            rc_attempts = 0;
-            wait_ms = RECONNECT_FIRST_MS;
-        }
-        for (size_t i = 0; i < n; ++i) {
-            char c = (char)buf[i];
-            if (c == '\r' || c == '\n') {
-                if (len) finish_line(line, len, garbage);
-                len = 0;
-                garbage = false;
-                continue;
-            }
-            if (len >= (size_t)N0183_LINE_MAX - 1) {   // too long to be a sentence
-                finish_line(line, len, true);
-                len = 0;
-                garbage = false;
-            }
-            if ((uint8_t)c < 0x20 || (uint8_t)c > 0x7E) {
-                garbage = true;
-                c = '?';
-            }
-            line[len++] = c;
-        }
-        vTaskDelay(pdMS_TO_TICKS(1));   // always yield so core 0 stays responsive
+        // Always yield, so core 0 stays responsive
+        vTaskDelay(pdMS_TO_TICKS(busy ? 1 : 10));
     }
 
     task_handle = nullptr;
@@ -293,56 +366,54 @@ static void reader_task(void*) {
 
 // Demonstration: sentences arrive whole from nmea_demo, on its task.
 static void demo_line(const char* sentence, size_t len) {
-    st_bytes = st_bytes + len + 2;          // + CR/LF, as on a real port
-    st_last_byte_ms = millis();
-    finish_line(sentence, len, false);
+    PortState& ps = ports[PORT_MAIN];
+    ps.bytes = ps.bytes + len + 2;          // + CR/LF, as on a real port
+    ps.last_byte_ms = millis();
+    finish_line(PORT_MAIN, sentence, len, false);
 }
 
 static void stop_reader() {
     if (demo_active) {
         nmea_demo_stop_0183();
         demo_active = false;
-        log_info("Demonstration data stopped");
+        log_info(PORT_MAIN, "Demonstration data stopped");
     }
     if (task_handle) {
         task_run = false;
         uint32_t t0 = millis();
         while (task_handle && millis() - t0 < 500) vTaskDelay(pdMS_TO_TICKS(10));
     }
-    if (uart_open) {
-        Serial1.end();
-        uart_open = false;
-        log_info("Port closed");
-    }
+    for (uint8_t p = 0; p < PORT_COUNT; ++p)
+        if (ports[p].open) log_info(p, "Port closed");
+    uarts_end();
 }
 
 static void start_reader() {
-    if (settings.port == NMEA0183_PORT_OFF) return;
-
-    st_sentences = st_bad = st_junk = st_bytes = 0;
-    st_last_sentence_ms = st_last_junk_ms = st_last_byte_ms = 0;
-    seen_count = 0;
+    memset(ports, 0, sizeof(ports));
     rc_attempts = 0;
-    st_opened_ms = millis();
+    ports[PORT_MAIN].opened_ms = ports[PORT_SENSOR].opened_ms = millis();
 
     if (settings.port == NMEA0183_PORT_DEMO) {
-        log_info("Demonstration data: %d sentence types", nmea_demo_sentence_count());
+        log_info(PORT_MAIN, "Demonstration data: %d sentence types", nmea_demo_sentence_count());
         demo_active = true;
         nmea_demo_start_0183(demo_line);
-        return;
+    } else if (settings.port == NMEA0183_PORT_RS485) {
+        uart_begin();
+        log_info(PORT_MAIN, "Listening on %s at %lu baud%s", nmea0183_port_name(settings.port),
+                 (unsigned long)settings.baud, settings.auto_reconnect ? ", reconnecting automatically" : "");
     }
-
-    uart_begin();
-    log_info("Listening on %s at %lu baud%s", nmea0183_port_name(settings.port),
-             (unsigned long)settings.baud, settings.auto_reconnect ? ", reconnecting automatically" : "");
+    if (settings.sensor_on) {
+        sensor_uart_begin();
+        log_info(PORT_SENSOR, "Listening on GPIO%d at %lu baud", SENSOR_RX_PIN, (unsigned long)settings.sensor_baud);
+    }
+    if (!ports[PORT_MAIN].open && !ports[PORT_SENSOR].open) return;   // nothing to read
 
     task_run = true;
     if (xTaskCreatePinnedToCore(reader_task, "NMEA0183", 6144, nullptr, 2, &task_handle, 0) != pdPASS) {
         task_run = false;
         task_handle = nullptr;
-        Serial1.end();
-        uart_open = false;
-        log_info("Couldn't start the reader (out of memory)");
+        uarts_end();
+        log_info(PORT_MAIN, "Couldn't start the reader (out of memory)");
     }
 }
 
@@ -366,51 +437,75 @@ void nmea0183_apply(const Nmea0183Settings& s) {
 }
 
 // ── Status and traffic for the web page ─────────────────────────────────
-String nmea0183_status() {
-    if (settings.port == NMEA0183_PORT_OFF) return "Off";
+static String port_status(uint8_t port, const String& where, const char* junk_hint) {
+    const PortState& ps = ports[port];
+    if (!ps.open || !task_handle) return "Port not open";
 
-    uint32_t now = millis();
-    bool recent_ok   = st_last_sentence_ms && now - st_last_sentence_ms < 5000;
-    bool recent_junk = st_last_junk_ms && now - st_last_junk_ms < 5000;
-
-    if (settings.port == NMEA0183_PORT_DEMO) {
-        if (!nmea_demo_0183_running()) return "Demonstration data not running";
-        return "Demonstration data: " + String(nmea_demo_sentence_count()) + " sentence types, " +
-               String(st_sentences) + " sentences generated";
-    }
-
-    if (!uart_open || !task_handle) return "Port not open";
-    String where = String(nmea0183_port_name(settings.port)) + " at " + String(settings.baud) + " baud";
-
-    if (recent_ok)
-        return "Receiving on " + where + ": " + String(seen_count) + " sentence type" + (seen_count == 1 ? "" : "s") +
-               ", " + String(st_sentences) + " sentences received";
-    if (recent_junk)
-        return "Receiving data on " + where + " that isn't NMEA 0183: check the baud rate, or swap the A and B wires";
-    if (rc_attempts) {
+    // Read before the clock: the reader task may update them at any moment
+    const uint32_t ok_ms = ps.last_sentence_ms, junk_ms = ps.last_junk_ms, byte_ms = ps.last_byte_ms;
+    const uint32_t now = millis();
+    if (ok_ms && now - ok_ms < 5000)
+        return "Receiving on " + where + ": " + String(ps.type_count) + " sentence type" + (ps.type_count == 1 ? "" : "s") +
+               ", " + String(ps.sentences) + " sentences received";
+    if (junk_ms && now - junk_ms < 5000)
+        return "Receiving data on " + where + " that isn't NMEA 0183: " + junk_hint;
+    if (port == PORT_MAIN && rc_attempts) {
         int32_t next = (int32_t)(rc_next_ms - now);
         return "No data on " + where + ": reconnecting (attempt " + String(rc_attempts) +
                (next > 0 ? ", next in " + String((next + 999) / 1000) + " s)" : ")");
     }
-    if (st_bytes == 0) return "Listening on " + where + ", no data yet";
-    uint32_t last = st_last_byte_ms ? st_last_byte_ms : st_opened_ms;
-    return "No data on " + where + " for " + String((now - last) / 1000) + " s";
+    if (ps.bytes == 0) return "Listening on " + where + ", no data yet";
+    return "No data on " + where + " for " + String((now - byte_ms) / 1000) + " s";
+}
+
+String nmea0183_status() {
+    if (settings.port == NMEA0183_PORT_OFF) return "Off";
+
+    if (settings.port == NMEA0183_PORT_DEMO) {
+        if (!nmea_demo_0183_running()) return "Demonstration data not running";
+        return "Demonstration data: " + String(nmea_demo_sentence_count()) + " sentence types, " +
+               String(ports[PORT_MAIN].sentences) + " sentences generated";
+    }
+
+    String where = String(nmea0183_port_name(settings.port)) + " at " + String(settings.baud) + " baud";
+    return port_status(PORT_MAIN, where, "check the baud rate, or swap the A and B wires");
+}
+
+String nmea0183_sensor_status() {
+    if (!settings.sensor_on) return "Off";
+    String s = port_status(PORT_SENSOR, "sensor port at " + String(settings.sensor_baud) + " baud",
+                           "check the baud rate, and that the output is 3.3 V TTL serial, not RS232");
+    String skipped;
+    const PortState& ps = ports[PORT_SENSOR];
+    for (int i = 0; i < ps.type_count; ++i)
+        if (main_port_sends(ps.types[i])) {
+            if (skipped.length()) skipped += ", ";
+            skipped += ps.types[i];
+        }
+    if (skipped.length() && s.startsWith("Receiving on"))
+        s += ". Not used, as the serial port sends them: " + skipped;
+    return s;
 }
 
 String nmea0183_log_json(uint32_t since) {
     String j;
     j.reserve(512);
     j += "{\"st\":\"";
-    String st = nmea0183_status();
-    for (size_t i = 0; i < st.length(); ++i) {
-        char c = st[i];
-        if (c == '"' || c == '\\') j += '\\';
-        j += c;
-    }
-    j += "\",\"n\":";   j += String(st_sentences);
-    j += ",\"bad\":";   j += String(st_bad);
-    j += ",\"junk\":";  j += String(st_junk);
-    j += ",\"bytes\":"; j += String(st_bytes);
+    auto add_escaped = [&j](const String& st) {
+        for (size_t i = 0; i < st.length(); ++i) {
+            char c = st[i];
+            if (c == '"' || c == '\\') j += '\\';
+            j += c;
+        }
+    };
+    add_escaped(nmea0183_status());
+    j += "\",\"sensor\":\"";
+    add_escaped(nmea0183_sensor_status());
+    const PortState &a = ports[PORT_MAIN], &b = ports[PORT_SENSOR];   // counters cover both
+    j += "\",\"n\":";   j += String(a.sentences + b.sentences);
+    j += ",\"bad\":";   j += String(a.bad + b.bad);
+    j += ",\"junk\":";  j += String(a.junk + b.junk);
+    j += ",\"bytes\":"; j += String(a.bytes + b.bytes);
 
     if (!g_log || !g_log_mutex) {
         j += ",\"seq\":0,\"l\":[]}";
@@ -437,7 +532,7 @@ String nmea0183_log_json(uint32_t since) {
             if (*p == '"' || *p == '\\') j += '\\';
             j += *p;
         }
-        j += "\"]";
+        j += e.port == PORT_SENSOR ? "\",1]" : "\",0]";
     }
     xSemaphoreGive(g_log_mutex);
     j += "]}";

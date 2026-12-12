@@ -3727,6 +3727,21 @@ void handle_data_page() {
                 "If the traffic below shows garbled characters, check the baud rate or swap the A and B wires. "
                 "The display only listens; it never sends on this port.</p>";
         html += "</div>";   // hw0183
+        // Sensor AD connector: a second input, read alongside the one above
+        html += "<div class='form-row'><label>Sensor port:</label><select name='sensor' id='sensor0183' onchange='port0183Changed()'>"
+                "<option value='0'" + sel(!ns.sensor_on) + ">Off</option>"
+                "<option value='1'" + sel(ns.sensor_on) + ">Sensor AD connector (GPIO6)</option></select></div>";
+        html += "<div id='hwsensor'>";
+        html += "<div class='form-row'><label>Sensor port status:</label><span id='stsensor' style='color:#888'>checking...</span></div>";
+        html += "<div class='form-row'><label>Sensor port baud rate:</label><select name='sensor_baud'>";
+        for (uint32_t b : bauds)
+            html += "<option value='" + String(b) + "'" + sel(ns.sensor_baud == b) + ">" + String(b) + (b == 9600 ? " (most GPS modules)" : "") + "</option>";
+        html += "</select></div>";
+        html += "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>For a small GPS module with a 3.3 V serial (TTL) output: wire its TX to AD, "
+                "GND to GND and power to 3V3. <b>Never connect 5 V, RS232 or the boat's NMEA 0183 wiring here: it can destroy the display.</b> "
+                "It fills in the sentence types the serial port isn't sending. If the serial port stops sending one for "
+                "10 seconds, this port's is used until it comes back.</p>";
+        html += "</div>";   // hwsensor
         html += "<div style='text-align:center;margin-top:12px;'><button class='tab-btn' id='btn0183' type='submit' style='padding:10px 18px;'>Save &amp; Connect</button></div>";
         html += "</form>";
 
@@ -3783,8 +3798,10 @@ void handle_data_page() {
               "var atEnd=tr.scrollTop+tr.clientHeight>=tr.scrollHeight-4;"
               "var h='';"
               "l.forEach(function(e){"
-                "var c=e[0]==2?'b':e[0]==3?'j':e[0]==4?'i':'';"
+                "var c=e[0]==2?'b':e[0]==3||e[0]==5?'j':e[0]==4?'i':'';"
                 "var t=e[0]==4?'-- '+e[1]+' --':e[0]==2?e[1]+'   (bad checksum)':e[1];"
+                "if(e[0]==5)t+='   (not used: the serial port sends this)';"
+                "t=(e[2]?'[Sensor] ':'[Serial] ')+t;"
                 "h+='<div'+(c?' class=\"'+c+'\"':'')+'>'+esc(t)+'</div>';"
               "});"
               "tr.insertAdjacentHTML('beforeend',h);"
@@ -3795,12 +3812,14 @@ void handle_data_page() {
             "}"
             "function poll0183(){"
               "fetch('/nmea0183/log?since='+seq0183).then(function(r){return r.json();}).then(function(d){"
-                "var el=document.getElementById('st0183');"
-                "el.textContent=d.st;"
-                "var good=d.st.indexOf('Receiving on')===0||d.st.indexOf('Demonstration data:')===0;"
-                "el.style.color=good?'#4a4':d.st==='Off'?'#888':'#c80';"
-                "el.style.fontWeight=good?'bold':'normal';"
-                "document.getElementById('cnt0183').textContent=d.st==='Off'?'':"
+                "[['st0183',d.st],['stsensor',d.sensor]].forEach(function(x){"
+                  "var el=document.getElementById(x[0]),s=x[1];"
+                  "el.textContent=s;"
+                  "var good=s.indexOf('Receiving on')===0||s.indexOf('Demonstration data:')===0;"
+                  "el.style.color=good?'#4a4':s==='Off'?'#888':'#c80';"
+                  "el.style.fontWeight=good?'bold':'normal';"
+                "});"
+                "document.getElementById('cnt0183').textContent=d.st==='Off'&&d.sensor==='Off'?'':"
                   "d.n+' sentences, '+d.bad+' bad checksums, '+d.junk+' unreadable lines, '+d.bytes+' bytes';"
                 "if(d.seq<seq0183)seq0183=0;"
                 "if(!paused){addLines(d.l);seq0183=d.seq;}"
@@ -3812,6 +3831,7 @@ void handle_data_page() {
               "var v=document.getElementById('port0183').value;"
               "document.getElementById('hw0183').style.display=v==='1'?'block':'none';"
               "document.getElementById('demo0183').style.display=v==='2'?'block':'none';"
+              "document.getElementById('hwsensor').style.display=document.getElementById('sensor0183').value==='1'?'block':'none';"
             "}"
             "port0183Changed();"
             "function togglePause(){paused=!paused;document.getElementById('pause0183').textContent=paused?'Resume':'Pause';}"
@@ -3873,6 +3893,12 @@ void handle_save_0183() {
     s.auto_reconnect = config_server.hasArg("reconnect");
     uint32_t baud = (uint32_t)config_server.arg("baud").toInt();
     s.baud = nmea0183_valid_baud(baud) ? baud : 4800;
+    // A page left open from before an update doesn't send these: keep them then
+    s.sensor_on = nmea0183_settings().sensor_on;
+    s.sensor_baud = nmea0183_settings().sensor_baud;
+    if (config_server.hasArg("sensor")) s.sensor_on = config_server.arg("sensor") == "1";
+    uint32_t sensor_baud = (uint32_t)config_server.arg("sensor_baud").toInt();
+    if (nmea0183_valid_baud(sensor_baud)) s.sensor_baud = sensor_baud;
     nmea0183_apply(s);
     config_server.send(200, "application/json", "{\"ok\":true}");
 }

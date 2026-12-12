@@ -302,6 +302,8 @@ static void build_export(JsonDocument& doc, bool with_password) {
         n0["port"] = N0183_NAMES[ns.port < 3 ? ns.port : 0];
         n0["baud"] = ns.baud;
         n0["auto_reconnect"] = ns.auto_reconnect;
+        n0["sensor_port"] = ns.sensor_on;
+        n0["sensor_baud"] = ns.sensor_baud;
     }
     {
         Preferences p;
@@ -953,12 +955,16 @@ static bool read_file(JsonDocument& doc, Staging& st, Reader& r, String* why) {
         const String w = "nmea0183";
         int i;
         if (rd_name(r, sec, "port", w, N0183_NAMES, 3, i)) st.n0183.port = (uint8_t)i;
-        uint32_t baud = st.n0183.baud;
-        if (rd_int(r, sec, "baud", w, baud, 1200, 921600)) {
-            if (nmea0183_valid_baud(baud)) st.n0183.baud = baud;
-            else { r.read--; r.bad(w + ".baud", "isn't one of the speeds the port supports (e.g. 4800 or 38400) (got " + String(baud) + ")"); }
-        }
+        auto read_baud = [&](const char* key, uint32_t& dst) {
+            uint32_t baud = dst;
+            if (!rd_int(r, sec, key, w, baud, 1200, 921600)) return;
+            if (nmea0183_valid_baud(baud)) dst = baud;
+            else { r.read--; r.bad(w + "." + key, "isn't one of the speeds the port supports (e.g. 4800 or 38400) (got " + String(baud) + ")"); }
+        };
+        read_baud("baud", st.n0183.baud);
         rd_bool(r, sec, "auto_reconnect", w, st.n0183.auto_reconnect);
+        rd_bool(r, sec, "sensor_port", w, st.n0183.sensor_on);
+        read_baud("sensor_baud", st.n0183.sensor_baud);
     }
     // I2C motion sensor
     if (section(r, root, "i2c_sensor", "i2c_sensor", sec)) {
