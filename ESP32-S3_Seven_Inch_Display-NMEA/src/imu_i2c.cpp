@@ -414,11 +414,7 @@ void imu_settings_html(String& html) {
         html += "</select></div>";
     }
     html += "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>How the sensor board is mounted, using the X / Y / Z arrows printed on it "
-            "(flat with X to the bow: +X and +Z). The accelerometer, gyro and magnetometer are in the one chip, so this covers all three. "
-            "Readings are then in boat axes: X forward, Y to port, Z up. Changing it clears the IMU calibration.</p>";
-    html += "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>Adafruit ICM-20948 9-axis motion sensor on the I2C connector "
-            "(3.3 V, GND, SDA = GPIO8, SCL = GPIO9; shared with the touch screen). "
-            "Its readings can be chosen in any field on the screen settings, under &ldquo;I2C&rdquo;.</p>";
+            "(flat with X to the bow: +X and +Z). Changing these settings clears the IMU calibration.</p>";
     html += "<div style='text-align:center;margin-top:10px;'><a class='tab-btn' href='/imu-cal' style='padding:10px 18px;text-decoration:none;display:inline-block'>"
             "IMU Calibration</a></div>";
     html += "<div style='text-align:center;margin-top:12px;'><button class='tab-btn' id='btni2c' type='submit' style='padding:10px 18px;'>Save &amp; Connect</button></div>";

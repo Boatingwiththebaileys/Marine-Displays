@@ -3756,8 +3756,6 @@ void handle_data_page() {
         html += "</select></div>";
         html += "<div class='form-row'><label>Reconnect automatically:</label><input name='reconnect' type='checkbox' value='1'"
                 + String(ns.auto_reconnect ? " checked" : "") + "></div>";
-        html += "<div class='form-row'><label></label><small style='color:#666'>If no data arrives for 10 s (the instrument restarted or a cable "
-                "came loose), the display reopens the port, then tries again after 5, 10, 20 and 40 s, and every 60 s after that until data comes back.</small></div>";
         html += "<p style='color:#888;font-size:0.85em;margin:4px 0 0'>Wire the instrument's NMEA 0183 output to the RS485 terminal: "
                 "its &ldquo;+&rdquo; (or A, TX+) to A and its &ldquo;&minus;&rdquo; (or B, TX&minus;) to B. "
                 "If the traffic below shows garbled characters, check the baud rate or swap the A and B wires. "
