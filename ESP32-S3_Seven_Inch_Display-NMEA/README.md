@@ -69,12 +69,6 @@ Differences from the 4 inch board:
 
 ## Build and upload instructions
 
-### To flash using the web installer
-
-A temporary web installer for testing is at [https://dhskinner.github.io/Marine-Displays/](https://dhskinner.github.io/Marine-Displays/) (this will get removed if [PR#58](https://github.com/Boatingwiththebaileys/Marine-Displays/pull/58) is merged in future)
-
-### To rebuild from source
-
 1. Install PlatformIO and required toolchains.
 2. Set the board's **UART selection** switch to **UART1** and connect the USB-C port marked **UART** (not the one marked USB). The USB port shares its pins with CAN, so it switches off when the firmware starts NMEA 2000.
 3. Set `upload_port` / `monitor_port` in `platformio.ini` to that port's COM port.

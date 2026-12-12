@@ -1,5 +1,5 @@
 {
-  "file": "marine-display-config",
+  "file": "seven-inch-display-demo-config",
   "version": 1,
   "board": "ESP32-S3 7 inch (800x480)",
   "firmware": "1.1.3-a641cc6",
