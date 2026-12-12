@@ -3684,7 +3684,9 @@ void handle_data_page() {
     html += "<title>Data Setup</title>"
             "<style>"
             "#traffic{background:#0d1117;color:#c9d1d9;font:12px/1.35 Consolas,Menlo,monospace;height:220px;overflow-y:auto;"
-              "margin:6px 0 0;padding:6px 8px;border-radius:6px;white-space:pre;}"
+              "margin:6px 0 0;padding:6px 8px;border-radius:6px;white-space:pre;"
+              // Or the browser scrolls the whole page when old lines are removed
+              "overflow-anchor:none}"
             "#traffic .b{color:#ff7b72}#traffic .j{color:#8b949e}#traffic .i{color:#79c0ff}"
             ".traffic-bar{display:flex;justify-content:space-between;align-items:center;font-size:0.85em;color:#666;margin-top:10px}"
             ".traffic-bar button{padding:3px 10px;cursor:pointer;margin-left:4px}"
@@ -3822,8 +3824,10 @@ void handle_data_page() {
                 "h+='<div'+(c?' class=\"'+c+'\"':'')+'>'+esc(t)+'</div>';"
               "});"
               "tr.insertAdjacentHTML('beforeend',h);"
+              "var y=tr.scrollTop,full=tr.scrollHeight;"
               "while(tr.childNodes.length>MAXL)tr.removeChild(tr.firstChild);"
-              "if(atEnd)tr.scrollTop=tr.scrollHeight;"
+              // Follow the newest line, or if scrolled up stay on the same lines
+              "tr.scrollTop=atEnd?tr.scrollHeight:y-(full-tr.scrollHeight);"
             "}"
             "function poll0183(){"
               "fetch('/nmea0183/log?since='+seq0183).then(function(r){return r.json();}).then(function(d){"
