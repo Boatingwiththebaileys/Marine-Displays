@@ -351,7 +351,7 @@ static volatile bool skip_next_load_preferences = false;
 volatile bool g_pending_visual_apply = false;
 volatile bool g_error_screen_active = false;
 volatile bool g_screens_need_apply[5] = {false, false, false, false, false};
-// millis() timestamp of the last config page visit; reset to 0 after WS auto-resume.
+// millis() timestamp of the last config page visit; 0 once the page has closed.
 unsigned long g_config_page_last_seen = 0;
 
 // Asset file lists — populated once at startup by scan_sd_assets().
@@ -1225,13 +1225,6 @@ void handle_gauges_page() {
     skip_next_load_preferences = false;
     g_config_page_last_seen = millis();
 
-    // Pause WS immediately — if the WS is connected and streaming data its
-    // TCP receive buffers consume ~10 KB of iRAM.  Without pausing here the
-    // shell response alone can drop iRAM below the threshold needed for the
-    // subsequent AJAX fragment fetches, causing a crash.
-    pause_signalk_ws();
-    pause_n2k_updates();
-
     Serial.printf("[GAUGES] shell handler, iRAM=%u\n",
         heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
@@ -1640,9 +1633,9 @@ void handle_gauges_page() {
     html += "  .catch(function(e){console.error(e);});\n";
     html += "}\n";
 
-    // Keepalive: ping every 8s so the idle watchdog doesn't resume prematurely
+    // Keepalive: ping every 8s, so the display knows the page is still open
     html += "setInterval(function(){fetch('/gauges/ping').catch(function(){});},8000);\n";
-    // Immediate resume when user navigates away or closes the page
+    // Say so when the user navigates away or closes the page
     html += "window.addEventListener('pagehide',function(){navigator.sendBeacon('/gauges/close');});\n";
     html += "window.addEventListener('beforeunload',function(){navigator.sendBeacon('/gauges/close');});\n";
 
@@ -1678,11 +1671,7 @@ void handle_gauges_screen() {
         config_server.send(400, "text/plain", "Bad screen index");
         return;
     }
-    // Keep WS paused while config page is open — don't resume/re-pause
-    // per fragment, that thrashes TCP buffers and wastes iRAM.
     g_config_page_last_seen = millis();
-    pause_signalk_ws();           // no-op if already paused
-    pause_n2k_updates();          // no-op if already paused
 
     // NOTE: ui_set_screen() is called AFTER the HTTP response completes
     // (see bottom of this function) to avoid LVGL DMA flushes during TCP sends.
@@ -2572,11 +2561,6 @@ void handle_gauges_screen() {
     // showScreenTab on every tab click).  Do NOT call ui_set_screen() here —
     // the background preloader also hits this endpoint for all screens, which
     // would cycle the display through every screen and leave it on the last one.
-
-    // Keep WS paused — the 60-second g_config_page_last_seen watchdog
-    // (or navigating away) will resume it.  Do NOT resume here;
-    // the browser may fetch the next tab seconds later and we'd
-    // be thrashing TCP buffers with reconnect/disconnect cycles.
 }
 
 void handle_save_gauges() {
@@ -3192,20 +3176,12 @@ void handle_save_gauges() {
 
         // Attempt to write per-screen binary configs to SD immediately so toggles
         // (like show_bottom) persist even if NVS writes fail or are delayed.
-        //
-        // iRAM strategy: pause_signalk_ws() disconnects the WS (freeing ~22 KB WS
-        // receive buffer) before every SD write block. This is called here in the
-        // save handler — not just in handle_gauges_page() — because the WS reconnects
-        // seconds after each save so subsequent saves arrive with iRAM already low.
-        // Pausing here guarantees ~22 KB headroom for SDMMC DMA on every save.
-        // A short yield after the pause lets lwIP free any remaining TCP buffers.
-        pause_signalk_ws();
-        pause_n2k_updates();
+        // The card needs some internal RAM: wait for it if it's short.
         {
             const size_t IRAM_MIN_FOR_SD = 20 * 1024;
             size_t iram_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
             if (iram_free < IRAM_MIN_FOR_SD) {
-                Serial.printf("[SD SAVE] iRAM still low after WS pause (%u B), yielding...\n", iram_free);
+                Serial.printf("[SD SAVE] iRAM low (%u B), yielding...\n", iram_free);
                 Serial.flush();
                 for (int w = 0; w < 20; w++) {  // up to 1s
                     vTaskDelay(pdMS_TO_TICKS(50));
@@ -3333,15 +3309,6 @@ void handle_save_gauges() {
             screens_nvs_mark_dirty();
         }
 
-        // Do NOT schedule WS resume here — the user is still on the config page
-        // and will immediately re-pause WS when clicking another tab.  Resuming
-        // creates a connect→disconnect cycle whose TIME_WAIT PCBs consume hidden
-        // iRAM and crash the next fragment.  The 10-second idle watchdog in loop()
-        // resumes WS automatically once the user stops accessing the config page.
-        // Note: fetch_all_metadata() intentionally NOT called here — it makes blocking
-        // HTTP requests (up to 1.5s each × many paths) which causes WDT on Core 1.
-        // Metadata is fetched automatically on WS connect (wsEvent WStype_CONNECTED).
-
         // Defer LVGL rebuild to loop() — never call apply_all_screen_visuals() from
         // inside handleClient(). Doing so modifies LVGL objects (lv_obj_del/create)
         // from the HTTP handler, which races with the display DMA flush and corrupts
@@ -3356,8 +3323,7 @@ void handle_save_gauges() {
         }
         skip_next_load_preferences = true;
 
-        // Keep the config-page idle watchdog alive so the 60-second auto-resume
-        // doesn't fire while the user is still editing after a save.
+        // The settings page is still open
         g_config_page_last_seen = millis();
 
         // Return tiny JSON — browser stays on the same page (AJAX save).
@@ -4338,11 +4304,8 @@ void setup_network() {
         config_server.send(204);
     });
     config_server.on("/gauges/close", []() {
-        Serial.println("[CFG] Config page closed (explicit), resuming");
+        Serial.println("[CFG] Config page closed (explicit)");
         g_config_page_last_seen = 0;
-        if (is_signalk_ws_paused() && !g_signalk_ws_resume_pending)
-            resume_signalk_ws();
-        resume_n2k_updates();
         config_server.send(204);
     });
     config_server.on("/gauges/screen", handle_gauges_screen);

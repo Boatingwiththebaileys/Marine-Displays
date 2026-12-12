@@ -27,7 +27,6 @@ tNMEA2000 &NMEA2000 = NMEA2000_drv;
 // ── Runtime state ────────────────────────────────────────────────────
 static TaskHandle_t n2k_task_handle = nullptr;
 static bool n2k_running = false;
-static bool n2k_updates_paused = false;
 static volatile uint32_t n2k_msg_count = 0;
 
 uint32_t get_n2k_msg_count() { return n2k_msg_count; }
@@ -1224,22 +1223,4 @@ void disable_nmea2000() {
 
 bool is_nmea2000_running() {
     return n2k_running;
-}
-
-void pause_n2k_updates() {
-    if (!n2k_updates_paused) {
-        n2k_updates_paused = true;
-        Serial.println("[N2K] Display updates paused (config page open)");
-    }
-}
-
-void resume_n2k_updates() {
-    if (n2k_updates_paused) {
-        n2k_updates_paused = false;
-        Serial.println("[N2K] Display updates resumed");
-    }
-}
-
-bool is_n2k_updates_paused() {
-    return n2k_updates_paused;
 }

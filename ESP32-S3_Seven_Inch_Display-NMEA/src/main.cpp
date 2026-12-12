@@ -1653,9 +1653,10 @@ void loop() {
         
         rotate_needle(needle_angle);
         rotate_lower_needle(lower_needle_angle);
-    } else if (!is_n2k_updates_paused() && !is_signalk_ws_paused()) {
-        // Update needles/displays every 100ms for smooth operation.
-        // Skip entirely when config page is open to prevent LVGL races.
+    } else if (!g_pending_visual_apply) {
+        // Update needles/displays every 100ms for smooth operation, with the
+        // settings page open too. Not between a save and the rebuild below: the
+        // settings are the new ones but the screen is still the old one.
         unsigned long now = millis();
         if (now - last_needle_update >= 100) {
             int current_screen = ui_get_current_screen();
@@ -1849,11 +1850,6 @@ void loop() {
         ui_leave_disabled_screen();
         Serial.println("[LOOP] deferred apply complete");
         Serial.flush();
-        // Don't resume WS here — the user is likely still editing the config
-        // page and the next tab click would immediately re-pause, creating a
-        // connect→disconnect→TIME_WAIT cycle that crashes the next fragment.
-        // The 10-second idle watchdog below handles resuming WS after the user
-        // stops accessing the config page.
     }
 
     // Deferred display rotation from the Device Settings page.
@@ -1872,22 +1868,18 @@ void loop() {
     power_key_loop();   // V4 on battery: hold the power button to switch off
     brightness_nvs_flush();
 
-    // WS / N2K idle watchdog: resume automatically once the config page has been
-    // idle for 20 seconds.  The config page sends a keepalive ping every 8s,
-    // so this only fires after the user has actually closed the page.
+    // Settings page closed: its keepalive ping comes every 8 s, so 20 s without
+    // one means it has gone.
     {
-        static unsigned long last_ws_watchdog = 0;
-        unsigned long now_wd = millis();
-        if (now_wd - last_ws_watchdog >= 2000UL) {
-            last_ws_watchdog = now_wd;
+        static unsigned long last_page_check = 0;
+        unsigned long now_pc = millis();
+        if (now_pc - last_page_check >= 2000UL) {
+            last_page_check = now_pc;
             if (g_config_page_last_seen != 0
-                    && (now_wd - g_config_page_last_seen) >= 20000UL) {
-                Serial.printf("[CFG] Config page closed (idle >20s, iRAM=%u), resuming\n",
+                    && (now_pc - g_config_page_last_seen) >= 20000UL) {
+                Serial.printf("[CFG] Config page closed (idle >20s, iRAM=%u)\n",
                               heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
                 g_config_page_last_seen = 0;
-                if (is_signalk_ws_paused() && !g_signalk_ws_resume_pending)
-                    resume_signalk_ws();
-                resume_n2k_updates();
             }
             screen_config_nvs_sync();   // NVS copy of the screen settings, once the page has closed
         }

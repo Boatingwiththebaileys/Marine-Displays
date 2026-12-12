@@ -25,12 +25,6 @@ bool is_nmea2000_running();
 // Total PGN messages received since enable_nmea2000().
 uint32_t get_n2k_msg_count();
 
-// Pause / resume display updates (N2K CAN task keeps running).
-// Used to prevent LVGL mutations while the config page is open.
-void pause_n2k_updates();
-void resume_n2k_updates();
-bool is_n2k_updates_paused();
-
 // ── PGN field identifiers used in the config UI dropdown ─────────────
 // Each value maps to a specific field inside a decoded PGN message.
 // The numeric value encodes  (PGN << 8) | field_index  but the enum

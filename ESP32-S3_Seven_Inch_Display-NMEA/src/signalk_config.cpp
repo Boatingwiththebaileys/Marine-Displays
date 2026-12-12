@@ -274,11 +274,6 @@ void init_sensor_mutex() {
 // stubs so the rest of the codebase compiles unchanged.
 void enable_signalk(const char*, const char*, const char*, uint16_t) { }
 void disable_signalk() { }
-bool is_signalk_ws_paused() { return false; }
-void pause_signalk_ws() { }
-void resume_signalk_ws() { }
-void schedule_signalk_ws_resume() { }
-volatile bool g_signalk_ws_resume_pending = false;
 
 void subscribe_to_active_screen(int) { }
 void refresh_signalk_subscriptions() { }

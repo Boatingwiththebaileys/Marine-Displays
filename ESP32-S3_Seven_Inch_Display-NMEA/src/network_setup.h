@@ -54,8 +54,8 @@ extern volatile bool g_error_screen_active;
 // Per-screen lazy re-apply flags: set when a save happens while the screen was
 // inactive; cleared when that screen becomes active and visuals are re-applied.
 extern volatile bool g_screens_need_apply[5];
-// Timestamp (millis) when the config page was last opened. Used by the WS
-// watchdog in loop() to auto-resume if the user closes the browser without saving.
+// Timestamp (millis) when the config page was last heard from, 0 once it has
+// closed. screen_config_nvs_sync() waits for that before writing to flash.
 extern unsigned long g_config_page_last_seen;
 
 // Deferred LVGL action flags set by async HTTP handlers (Core 0) and consumed
