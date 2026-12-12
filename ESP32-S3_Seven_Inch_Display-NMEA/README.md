@@ -56,11 +56,11 @@ Differences from the 4 inch board:
 ### Fixes
 
 - **Anchor alarm** — works from any screen and after a restart, warns if the GPS stops, and ignores stray GPS fixes.
-- **AIS** — keeps the nearest 50 vessels (it stopped at the first 20 heard) and drops those not heard from for 10 minutes.
+- **AIS** — keeps the nearest 50 vessels and drops those not heard from for 10 minutes.
 - **AIS range buttons** — + and - on the AIS screen change its range, which is saved once you leave the screen. Every vessel on the radar is named, or the nearest 10 when there are more.
 - **Anchor screen** — *Drop Here* turns into *Anchor Set*; tap that twice to lift the anchor. The arrows move the anchor to a flashing new spot, which the tick places; left alone for 10 seconds, it stays where it was. The track is recorded while the anchor is set, whichever screen is up, and has a button to clear it. The alarm circle is a little smaller, so a boat that has dragged out of it stays in view.
 - **AIS and anchor redraw only what moved** — at most twice a second, and nothing when nothing has changed. They used to redraw the whole radar or map each time.
-- **Low and high alarms** — limits, gauge zones and dial sectors with their alarm enabled now show on the same flashing banner, whichever screen is up. They did nothing on this board, which has no buzzer. Tap the banner to dismiss one until the value has been back inside its limit for 30 seconds. The Buzzer settings are gone, and limits are always in the units the screen shows.
+- **Low and high alarms** — limits, gauge zones and dial sectors with their alarm enabled now show on the same flashing banner, whichever screen is up. Tap the banner to dismiss one until the value has been back inside its limit for 30 seconds. Note that this board has no buzzer so the buzzer settings are gone, and limits are always in the units the screen shows.
 - **Number screen** — no longer loses its unit and label when the same field is also chosen for a gauge.
 - **WiFi** — rejoins by itself if the connection drops, such as when the router restarts.
 - **Saving Network Setup** — no longer blanks the Signal K server.
@@ -71,7 +71,7 @@ Differences from the 4 inch board:
 
 ### To flash using the web installer
 
-A temporary web installer for testing is at [https://dhskinner.github.io/Marine-Displays/](https://dhskinner.github.io/Marine-Displays/)
+A temporary web installer for testing is at [https://dhskinner.github.io/Marine-Displays/](https://dhskinner.github.io/Marine-Displays/) (this will get removed if [PR#58](https://github.com/Boatingwiththebaileys/Marine-Displays/pull/58) is merged in future)
 
 ### To rebuild from source
 
