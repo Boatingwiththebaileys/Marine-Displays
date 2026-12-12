@@ -60,7 +60,7 @@ Differences from the 4 inch board:
 - **AIS range buttons** — + and - on the AIS screen change its range, which is saved once you leave the screen. Every vessel on the radar is named, or the nearest 10 when there are more.
 - **Anchor screen** — *Drop Here* turns into *Anchor Set*; tap that twice to lift the anchor. The arrows move the anchor to a flashing new spot, which the tick places; left alone for 10 seconds, it stays where it was. The track is recorded while the anchor is set, whichever screen is up, and has a button to clear it. The alarm circle is a little smaller, so a boat that has dragged out of it stays in view.
 - **AIS and anchor redraw only what moved** — at most twice a second, and nothing when nothing has changed. They used to redraw the whole radar or map each time.
-- **Low and high alarms** — limits, gauge zones and dial sectors with their alarm enabled now show on the same flashing banner, whichever screen is up. Tap the banner to dismiss one until the value has been back inside its limit for 30 seconds. Note that this board has no buzzer so the buzzer settings are gone, and limits are always in the units the screen shows.
+- **Low and high alarms** — limits, gauge zones and dial sectors with their alarm enabled now show on the same flashing banner, whichever screen is up. Tap the banner to dismiss one until the value has been back inside its limit for 30 seconds. Note that this board has no buzzer so the buzzer settings are gone. Limits and dial sectors are in the units the screen shows; gauge zones are in the field's raw units (such as kelvin), like the gauge's calibration values, and the settings page says which.
 - **Number screen** — no longer loses its unit and label when the same field is also chosen for a gauge.
 - **WiFi** — rejoins by itself if the connection drops, such as when the router restarts.
 - **Saving Network Setup** — no longer blanks the Signal K server.
@@ -95,7 +95,7 @@ The [Waveshare ESP32-S3-Touch-LCD-7](https://www.waveshare.com/esp32-s3-touch-lc
 
 ### How to isolate NMEA0183
 
-You can either put an isolated RS-422/RS-485 transceiver module (or an opto-isolated NMEA 0183 buffer/converter) between the boat's NMEA wiring and the board's UART2 header, or isolate the board's 5 V power supply using an isolated DC-DC converter so the entire display floats relative to the boat's ground.
+You can either put an isolated RS-422/RS-485 repeater (or an opto-isolated NMEA 0183 buffer with an RS-422 output) between the boat's NMEA wiring and the board's RS485 terminals (UART1; a module with a TTL output won't work there), or isolate the board's 5 V power supply using an isolated DC-DC converter so the entire display floats relative to the boat's ground.
 
 ### Termination jumper
 
