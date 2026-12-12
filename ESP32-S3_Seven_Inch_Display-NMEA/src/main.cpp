@@ -1550,6 +1550,7 @@ void loop() {
 #endif
 
     alarms_loop();             // before the screen-off check and the early returns below
+    ais_display_poll();        // saves a range changed on the display
 
     // --- Screen-off timeout ---------------------------------------------------
     // g_last_activity_ms is updated on every touch in Lvgl_Touchpad_Read().

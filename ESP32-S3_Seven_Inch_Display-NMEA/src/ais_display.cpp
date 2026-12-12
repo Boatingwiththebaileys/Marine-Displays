@@ -1,6 +1,7 @@
 #include "psram_alloc.h"
 #include "ais_display.h"
 #include "ais_targets.h"
+#include "plot_draw.h"
 #include "signalk_config.h"   // g_nav_latitude / longitude / pos_ms
 #include "ui.h"
 #include "screen_config_c_api.h"
@@ -21,16 +22,19 @@ struct PsramAllocatorAis {
 };
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-#define DISPLAY_CX       240
-#define DISPLAY_CY       240
+#define PLOT_CX          (UI_SCR_W / 2)
+#define PLOT_CY          (UI_SCR_H / 2)
 #define PLOT_RADIUS      210
 #define OWN_SHIP_SIZE     14
 #define TARGET_SIZE        8
+#define AIS_MAX_NAMES     10      // at most this many targets are named: the nearest
 #define NM_TO_METRES   1852.0f
 #define DEG_TO_RAD     (M_PI / 180.0f)
 #define RAD_TO_DEG     (180.0f / M_PI)
 
 static const float range_nm[]  = { 0.1f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 20.0f };
+#define AIS_RANGE_MAX_IDX     6
+#define AIS_RANGE_DEFAULT_IDX 4   // 5 NM
 static const int   ring_count[] = {  5,    5,    5,    4,    5,    5,     4    };
 //  ring intervals:               0.02  0.1  0.2   0.5   1.0   2.0    5.0  NM
 
@@ -56,20 +60,42 @@ static bool          g_ais_self_key_failed = false;
 #define AIS_FETCH_INTERVAL_MS 5000
 #define AIS_FAIL_BACKOFF_MAX  60000   // back off to 1 min after repeated failures
 
+// ─── What each AIS screen shows ───────────────────────────────────────────────
+// The radar is drawn from this (plot_draw_cb, see plot_draw.h).
+struct PlotTarget {
+    bool shown;
+    bool named;
+    char name[21];
+    lv_point_t p[3];        // triangle: bow, port, starboard
+    lv_area_t name_at;
+};
+struct AisPlot {
+    int range_idx;          // -1 = nothing drawn yet
+    float rot;              // degrees at the top of the plot
+    float lat, lon;         // where the boat is taken to be
+    lv_point_t north;       // centre of the N
+    PlotTarget t[AIS_MAX_TARGETS];
+};
+static AisPlot* a_plot = psram_array<AisPlot>(NUM_SCREENS);   // PSRAM, see psram_alloc.h
+static AisPlot* g_next = psram_array<AisPlot>(1);             // the one being worked out
+static uint32_t a_last_draw[NUM_SCREENS] = {};
+static bool     a_force[NUM_SCREENS] = {};                    // set when the screen is built
+#define AIS_REDRAW_MS 500     // at most twice a second, and only if something moved
+
 // ─── LVGL objects per screen ─────────────────────────────────────────────────
 static lv_obj_t*   a_bg[NUM_SCREENS]        = {};
-static lv_obj_t*   a_canvas[NUM_SCREENS]    = {};
-static lv_color_t* a_cbuf[NUM_SCREENS]      = {};
 static lv_obj_t*   a_range_lbl[NUM_SCREENS] = {};
 static lv_obj_t*   a_sog_lbl[NUM_SCREENS]   = {};
 static lv_obj_t*   a_cog_lbl[NUM_SCREENS]   = {};
 static lv_obj_t*   a_tgt_lbl[NUM_SCREENS]   = {};
 
-// ─── Redraw rate-limit state (module scope so create() can reset them) ────────
-static unsigned long a_last_redraw[NUM_SCREENS]    = {};
-static float         a_prev_cog[NUM_SCREENS]       = {NAN,NAN,NAN,NAN,NAN};
-static float         a_prev_sog[NUM_SCREENS]       = {NAN,NAN,NAN,NAN,NAN};
-static int           a_prev_tgt_count[NUM_SCREENS] = {};
+// A range changed with the buttons is saved when its screen is left (writing to
+// flash makes the picture jump, so not while it's being watched), or this long
+// after the last press.
+#define AIS_RANGE_SAVE_LATEST_MS 300000UL
+static int      g_range_save_screen = -1;
+static uint32_t g_range_changed_ms = 0;
+static uint32_t g_range_tried_ms = 0;       // 0 = not tried yet
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 static lv_obj_t* screen_obj(int n) {
@@ -108,31 +134,139 @@ static float bearing_deg(float lat1, float lon1, float lat2, float lon2) {
     return brg;
 }
 
-// Bresenham line on canvas
-static void canvas_line(lv_obj_t* canvas, int x0, int y0, int x1, int y1, lv_color_t col) {
-    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    for (;;) {
-        if (x0 >= 0 && x0 < 480 && y0 >= 0 && y0 < 480)
-            lv_canvas_set_px_color(canvas, x0, y0, col);
-        if (x0 == x1 && y0 == y1) break;
-        int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; x0 += sx; }
-        if (e2 <= dx) { err += dx; y0 += sy; }
+// ─── Drawing ──────────────────────────────────────────────────────────────────
+static const lv_point_t PLOT_C = { PLOT_CX, PLOT_CY };
+static PlotRing (*g_rings)[5] = psram_array<PlotRing[5]>(2);   // [0] = four range rings, [1] = five
+
+static lv_area_t north_area(const lv_point_t& c) {
+    return { (lv_coord_t)(c.x - 10), (lv_coord_t)(c.y - 10), (lv_coord_t)(c.x + 10), (lv_coord_t)(c.y + 11) };
+}
+
+static void rings_init() {
+    for (int k = 4; k <= 5; k++)
+        for (int r = 1; r <= k; r++) g_rings[k - 4][r - 1].make((float)(PLOT_RADIUS * r) / k);
+}
+
+// Called by LVGL for each area that has to be redrawn: anything outside it is
+// skipped by the lv_draw_ functions.
+static void plot_draw_cb(lv_event_t* e) {
+    const int n = (int)(intptr_t)lv_event_get_user_data(e);
+    lv_draw_ctx_t* ctx = lv_event_get_draw_ctx(e);
+    const AisPlot& p = a_plot[n];
+    if (p.range_idx < 0) return;
+    const lv_area_t* at = &lv_event_get_target(e)->coords;     // moves while screens slide
+    const lv_point_t o = { at->x1, at->y1 };
+    const lv_point_t c = plot_add(o, PLOT_C);
+
+    lv_draw_line_dsc_t line;
+    lv_draw_line_dsc_init(&line);
+    line.width = 1;
+
+    // Cross hairs
+    line.color = lv_color_make(30, 60, 30);
+    plot_line(ctx, &line, c, plot_polar(PLOT_RADIUS, 0),   plot_polar(PLOT_RADIUS, 180));
+    plot_line(ctx, &line, c, plot_polar(PLOT_RADIUS, 270), plot_polar(PLOT_RADIUS, 90));
+
+    // Range rings (per-range count for clean round intervals)
+    line.color = lv_color_make(40, 80, 40);
+    line.width = 2;
+    const int rings = ring_count[p.range_idx];
+    for (int r = 0; r < rings; r++) g_rings[rings - 4][r].draw(ctx, &line, c);
+
+    // Own ship: a diamond, pointing up
+    line.color = lv_color_white();
+    const lv_coord_t hw = (lv_coord_t)lroundf(OWN_SHIP_SIZE * 0.6f * UI_PX_ASPECT_X);
+    const lv_point_t own[4] = { {0, -OWN_SHIP_SIZE}, {hw, 0}, {0, OWN_SHIP_SIZE}, {(lv_coord_t)-hw, 0} };
+    for (int i = 0; i < 4; i++) plot_line(ctx, &line, c, own[i], own[(i + 1) % 4]);
+
+    lv_draw_label_dsc_t text;
+    lv_draw_label_dsc_init(&text);
+    text.font = &inter_16;
+    text.align = LV_TEXT_ALIGN_CENTER;
+
+    // North
+    text.color = lv_color_make(255, 50, 50);
+    lv_area_t na = north_area(p.north);
+    lv_area_move(&na, o.x, o.y);
+    lv_draw_label(ctx, &text, &na, "N", NULL);
+
+    // Targets, then names on top of them
+    line.color = lv_color_make(0, 180, 255);
+    for (int t = 0; t < AIS_MAX_TARGETS; t++) {
+        if (!p.t[t].shown) continue;
+        for (int i = 0; i < 3; i++) plot_line(ctx, &line, o, p.t[t].p[i], p.t[t].p[(i + 1) % 3]);
+    }
+    text.color = lv_color_make(0, 150, 220);
+    for (int t = 0; t < AIS_MAX_TARGETS; t++) {
+        if (!p.t[t].shown || !p.t[t].named) continue;
+        lv_area_t a = p.t[t].name_at;
+        lv_area_move(&a, o.x, o.y);
+        lv_draw_label(ctx, &text, &a, p.t[t].name, NULL);
     }
 }
 
-// Draw a circle outline on canvas using pixel plotting
-static void canvas_circle(lv_obj_t* canvas, int cx, int cy, int radius, lv_color_t col) {
-    const int segments = 180;
-    for (int s = 0; s < segments; s++) {
-        float a = (360.0f * s / segments) * DEG_TO_RAD;
-        int px = cx + (int)(radius * cosf(a) * UI_PX_ASPECT_X);   // round on the glass (see ui.h)
-        int py = cy + (int)(radius * sinf(a));
-        if (px >= 0 && px < 480 && py >= 0 && py < 480)
-            lv_canvas_set_px_color(canvas, px, py, col);
-    }
+// ─── What has changed ────────────────────────────────────────────────────────
+static bool same_triangle(const PlotTarget& a, const PlotTarget& b) {
+    return a.shown == b.shown && (!a.shown || memcmp(a.p, b.p, sizeof(a.p)) == 0);
+}
+static bool same_name(const PlotTarget& a, const PlotTarget& b) {
+    const bool an = a.shown && a.named, bn = b.shown && b.named;
+    return an == bn && (!an || (strcmp(a.name, b.name) == 0 && memcmp(&a.name_at, &b.name_at, sizeof(a.name_at)) == 0));
+}
+
+// ─── Range buttons ───────────────────────────────────────────────────────────
+extern void tap_reset_ignore_press();      // LVGL_Driver.cpp
+
+static uint8_t range_of(int n) {
+    const uint8_t r = screen_configs[n].graph_time_range;      // repurposed for AIS
+    return r > AIS_RANGE_MAX_IDX ? AIS_RANGE_DEFAULT_IDX : r;
+}
+
+// + zooms in (smaller range), - zooms out
+static void zoom_btn_cb(lv_event_t* e) {
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) { tap_reset_ignore_press(); return; }   // not one of the 5 taps for full brightness
+    if (code != LV_EVENT_CLICKED) return;
+    const int v = (int)(intptr_t)lv_event_get_user_data(e);
+    const int n = v / 2;
+    const int r = range_of(n) + (v % 2 ? -1 : 1);
+    if (r < 0 || r > AIS_RANGE_MAX_IDX) return;
+    screen_configs[n].graph_time_range = (uint8_t)r;           // drawn by the next update
+    g_range_save_screen = n;
+    g_range_changed_ms = millis();
+    g_range_tried_ms = 0;
+    Serial.printf("[AIS] Range %g NM on screen %d\n", range_nm[r], n + 1);
+}
+
+static void make_zoom_btn(int n, int plus) {
+    const lv_color_t green = lv_color_make(100, 200, 100);
+    lv_obj_t* b = lv_btn_create(a_bg[n]);
+    lv_obj_set_size(b, 64, 64);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_RIGHT, -8, plus ? -80 : -8);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_bg_color(b, lv_color_make(0, 40, 20), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, lv_color_make(40, 100, 40), LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(b, green, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, zoom_btn_cb, LV_EVENT_ALL, (void*)(intptr_t)(n * 2 + plus));
+    lv_obj_t* l = lv_label_create(b);
+    lv_label_set_text(l, plus ? "+" : "-");
+    lv_obj_set_style_text_font(l, &inter_32, 0);
+    lv_obj_set_style_text_color(l, green, 0);
+    lv_obj_center(l);
+}
+
+// Saves a range changed with the buttons (see AIS_RANGE_SAVE_LATEST_MS)
+void ais_display_poll(void) {
+    if (g_range_save_screen < 0) return;
+    const uint32_t now = millis();
+    if (ui_get_current_screen() == g_range_save_screen + 1 && now - g_range_changed_ms < AIS_RANGE_SAVE_LATEST_MS) return;
+    if (g_range_tried_ms && now - g_range_tried_ms < 5000) return;
+    g_range_tried_ms = now ? now : 1;
+    if (save_screen_configs_now()) g_range_save_screen = -1;   // else again in 5 s
 }
 
 // ─── Public: Create ──────────────────────────────────────────────────────────
@@ -167,8 +301,8 @@ void ais_display_create(int n) {
     if (top_i[n]) lv_obj_add_flag(top_i[n], LV_OBJ_FLAG_HIDDEN);
     if (bot_i[n]) lv_obj_add_flag(bot_i[n], LV_OBJ_FLAG_HIDDEN);
 
-    // Background panel: the whole 800 px screen. The radar is round, so its
-    // 480x480 canvas sits in the middle; the info labels go in the corners.
+    // Background panel: the whole 800 px screen, with the round radar drawn in
+    // the middle (plot_draw_cb) and the info labels in the corners.
     lv_color_t bg_col = parse_color(screen_configs[n].number_bg_color[0]
                                      ? screen_configs[n].number_bg_color : "#001020");
     a_bg[n] = lv_obj_create(scr);
@@ -177,22 +311,17 @@ void ais_display_create(int n) {
     lv_obj_set_style_bg_color(a_bg[n], bg_col, 0);
     lv_obj_set_style_bg_opa(a_bg[n], LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(a_bg[n], 0, 0);
+    lv_obj_set_style_radius(a_bg[n], 0, 0);
     lv_obj_set_style_pad_all(a_bg[n], 0, 0);
     lv_obj_clear_flag(a_bg[n], LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(a_bg[n], LV_OBJ_FLAG_FLOATING);  // Ignore parent layout
 
-    // Canvas for radar plot (allocated in PSRAM)
-    size_t buf_size = LV_CANVAS_BUF_SIZE_TRUE_COLOR(480, 480);
-    a_cbuf[n] = (lv_color_t*)heap_caps_malloc(buf_size, MALLOC_CAP_SPIRAM);
-    if (a_cbuf[n]) {
-        a_canvas[n] = lv_canvas_create(a_bg[n]);
-        lv_canvas_set_buffer(a_canvas[n], a_cbuf[n], 480, 480, LV_IMG_CF_TRUE_COLOR);
-        lv_obj_set_pos(a_canvas[n], UI_WIDE_DX / 2, 0);
-        lv_obj_clear_flag(a_canvas[n], LV_OBJ_FLAG_CLICKABLE);
-        lv_canvas_fill_bg(a_canvas[n], bg_col, LV_OPA_COVER);
-    } else {
-        Serial.println("[AIS] PSRAM alloc failed for canvas buffer");
-    }
+    if (!a_plot || !g_next || !g_rings) return;
+    if (!g_rings[0][0].steps) rings_init();
+    memset(&a_plot[n], 0, sizeof(a_plot[n]));
+    a_plot[n].range_idx = -1;
+    a_plot[n].rot = a_plot[n].lat = a_plot[n].lon = NAN;
+    lv_obj_add_event_cb(a_bg[n], plot_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)n);
 
     // Info labels — using inter_16 (project's custom font)
     auto make_label = [&](lv_obj_t*& lbl, const char* txt, lv_color_t col,
@@ -211,195 +340,136 @@ void ais_display_create(int n) {
     make_label(a_cog_lbl[n],   "COG ---", grey,  LV_ALIGN_BOTTOM_LEFT,  8, -28);
     make_label(a_sog_lbl[n],   "SOG ---", grey,  LV_ALIGN_BOTTOM_LEFT,  8,  -8);
 
-    // Force a full redraw on the next update call — prevents rings from
-    // staying missing after a destroy+create cycle (visual apply after save).
-    a_last_redraw[n]    = 0;
-    a_prev_cog[n]       = NAN;
-    a_prev_sog[n]       = NAN;
-    a_prev_tgt_count[n] = -1;
+    make_zoom_btn(n, 0);
+    make_zoom_btn(n, 1);
+
+    a_force[n] = true;      // draw on the next update
 
     Serial.printf("[AIS] Display created on screen %d\n", n);
 }
 
-// ─── Public: Update (redraw radar plot) ──────────────────────────────────────
+// ─── Public: Update ──────────────────────────────────────────────────────────
+// Works out where everything goes, at most twice a second, and has only what
+// has changed redrawn.
 void ais_display_update(int n, float own_lat, float own_lon,
                         float own_cog, float own_sog, float own_hdg) {
     if (n < 0 || n >= NUM_SCREENS) return;
-    if (!a_canvas[n] || !a_cbuf[n]) return;
+    if (!a_bg[n] || !a_plot || !g_next) return;
     g_ais_own_lat = own_lat;
     g_ais_own_lon = own_lon;
 
-    // Rate-limit canvas redraws — AIS data only updates every 5 s.
-    // Also skip if nothing changed to avoid flicker.
-    // NOTE: a_last_redraw / a_prev_* are module-scope so ais_display_create()
-    // can reset them to force a redraw after a destroy+create cycle.
-    unsigned long now = millis();
-    bool data_changed = (g_ais.count != a_prev_tgt_count[n])
-                     || (isnan(own_cog) != isnan(a_prev_cog[n]))
-                     || (!isnan(own_cog) && fabsf(own_cog - a_prev_cog[n]) > 0.5f)
-                     || (isnan(own_sog) != isnan(a_prev_sog[n]))
-                     || (!isnan(own_sog) && fabsf(own_sog - a_prev_sog[n]) > 0.05f);
-    if (!data_changed && (now - a_last_redraw[n] < 2000)) return;
-    a_last_redraw[n]    = now;
-    a_prev_cog[n]       = own_cog;
-    a_prev_sog[n]       = own_sog;
-    a_prev_tgt_count[n] = g_ais.count;
+    const uint32_t now = millis();
+    if (!a_force[n] && now - a_last_draw[n] < AIS_REDRAW_MS) return;
 
-    // Range from config (repurpose graph_time_range field)
-    uint8_t range_idx = screen_configs[n].graph_time_range;
-    if (range_idx > 6) range_idx = 4;  // default 5 NM
-    float range = range_nm[range_idx];
-    float range_m = range * NM_TO_METRES;
+    AisPlot& cur = a_plot[n];
+    AisPlot& next = *g_next;
+    next = cur;
+    for (int t = 0; t < AIS_MAX_TARGETS; t++) next.t[t].shown = next.t[t].named = false;
 
-    lv_color_t bg_col = parse_color(screen_configs[n].number_bg_color[0]
-                                     ? screen_configs[n].number_bg_color : "#001020");
-    lv_canvas_fill_bg(a_canvas[n], bg_col, LV_OPA_COVER);
+    next.range_idx = range_of(n);
+    const float range = range_nm[next.range_idx];
+    const float range_m = range * NM_TO_METRES;
 
-    // ── Range rings (per-range count for clean round intervals) ──────────────
-    int n_rings = ring_count[range_idx];
-    lv_color_t ring_col = lv_color_make(40, 80, 40);
-    for (int r = 1; r <= n_rings; r++) {
-        int ring_r = (PLOT_RADIUS * r) / n_rings;
-        canvas_circle(a_canvas[n], DISPLAY_CX, DISPLAY_CY, ring_r, ring_col);
+    // Head-up: rotated by heading, falling back to COG. Small wobbles (half a
+    // degree, about a pixel) are left out, or the plot would never be still.
+    const float ref = !isnan(own_hdg) ? own_hdg : !isnan(own_cog) ? own_cog : 0.0f;
+    if (isnan(cur.rot) || fabsf(remainderf(ref - cur.rot, 360.0f)) > 0.5f) next.rot = ref;
+    const bool have_own = !isnan(own_lat) && !isnan(own_lon);
+    if (!have_own || isnan(cur.lat) || next.range_idx != cur.range_idx ||
+        haversine_m(own_lat, own_lon, cur.lat, cur.lon) > range_m / PLOT_RADIUS) {
+        next.lat = have_own ? own_lat : NAN;
+        next.lon = have_own ? own_lon : NAN;
+    }
+    next.north = plot_add(PLOT_C, plot_polar(PLOT_RADIUS + 12, -next.rot));
+
+    // ── Targets ──────────────────────────────────────────────────────────────
+    if (!g_ais_mutex || !xSemaphoreTake(g_ais_mutex, pdMS_TO_TICKS(20))) return;   // try again next time
+    int visible = 0;
+    float dist[AIS_MAX_TARGETS];
+    const uint32_t now_locked = millis();   // not now: a target may have arrived since
+    for (int t = 0; t < g_ais.count && have_own; t++) {
+        const AisTarget& tg = g_ais.t[t];
+        if (AisTargets::expired(tg, now_locked)) continue;     // not heard from for 10 minutes
+        dist[t] = haversine_m(next.lat, next.lon, tg.lat, tg.lon);
+        if (!(dist[t] <= range_m)) continue;
+
+        PlotTarget& pt = next.t[t];
+        const lv_point_t c = plot_add(PLOT_C, plot_polar(dist[t] / range_m * PLOT_RADIUS,
+                                      bearing_deg(next.lat, next.lon, tg.lat, tg.lon) - next.rot));
+        // Triangle pointing along the target's COG
+        const float ta = (isnan(tg.cog) ? 0.0f : tg.cog) - next.rot;
+        pt.p[0] = plot_add(c, plot_polar(TARGET_SIZE, ta));
+        pt.p[1] = plot_add(c, plot_polar(TARGET_SIZE * 0.5f, ta + 137.5f));
+        pt.p[2] = plot_add(c, plot_polar(TARGET_SIZE * 0.5f, ta - 137.5f));
+        pt.shown = true;
+        visible++;
+
+        // Name under the triangle: the MMSI until it's known
+        memset(pt.name, 0, sizeof(pt.name));
+        if (tg.name[0]) AisTargets::copy_name(pt.name, tg.name);
+        else if (tg.mmsi) snprintf(pt.name, sizeof(pt.name), "%lu", (unsigned long)tg.mmsi);
+        lv_point_t sz;
+        lv_txt_get_size(&sz, pt.name, &inter_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        pt.name_at.x1 = c.x - sz.x / 2 - 1;
+        pt.name_at.x2 = pt.name_at.x1 + sz.x + 2;
+        pt.name_at.y1 = c.y + TARGET_SIZE + 2;
+        pt.name_at.y2 = pt.name_at.y1 + sz.y;
+    }
+    xSemaphoreGive(g_ais_mutex);
+
+    // Name them all, or the nearest AIS_MAX_NAMES if there are more
+    for (int t = 0; t < AIS_MAX_TARGETS; t++) {
+        if (!next.t[t].shown || !next.t[t].name[0]) continue;
+        int nearer = 0;
+        for (int u = 0; u < AIS_MAX_TARGETS; u++)
+            if (next.t[u].shown && (dist[u] < dist[t] || (dist[u] == dist[t] && u < t))) nearer++;
+        next.t[t].named = nearer < AIS_MAX_NAMES;
     }
 
-    // ── Cross hairs (N-S and E-W lines through centre) ───────────────────────
-    lv_color_t xhair_col = lv_color_make(30, 60, 30);
-    for (int i = DISPLAY_CY - PLOT_RADIUS; i <= DISPLAY_CY + PLOT_RADIUS; i++) {
-        if (i >= 0 && i < 480)
-            lv_canvas_set_px_color(a_canvas[n], DISPLAY_CX, i, xhair_col);
-    }
-    const int xhair_hw = (int)(PLOT_RADIUS * UI_PX_ASPECT_X);
-    for (int i = DISPLAY_CX - xhair_hw; i <= DISPLAY_CX + xhair_hw; i++) {
-        if (i >= 0 && i < 480)
-            lv_canvas_set_px_color(a_canvas[n], i, DISPLAY_CY, xhair_col);
-    }
-
-    // ── North indicator ("N" drawn on canvas, rotated by heading for head-up) ──
-    float ref_hdg = isnan(own_hdg) ? own_cog : own_hdg; // prefer heading, fall back to COG
-    float north_angle = isnan(ref_hdg) ? 0.0f : -ref_hdg;
-    float na_rad = north_angle * DEG_TO_RAD;
-    int nx = DISPLAY_CX + (int)((PLOT_RADIUS + 12) * sinf(na_rad) * UI_PX_ASPECT_X);
-    int ny = DISPLAY_CY - (int)((PLOT_RADIUS + 12) * cosf(na_rad));
-    {
-        lv_draw_label_dsc_t n_dsc;
-        lv_draw_label_dsc_init(&n_dsc);
-        n_dsc.color = lv_color_make(255, 50, 50);
-        n_dsc.font = &inter_16;
-        lv_point_t n_sz;
-        lv_txt_get_size(&n_sz, "N", n_dsc.font, 0, 0, 30, LV_TEXT_FLAG_NONE);
-        lv_canvas_draw_text(a_canvas[n], nx - n_sz.x / 2, ny - n_sz.y / 2,
-                            n_sz.x + 2, &n_dsc, "N");
-    }
-
-    // ── Own ship (centre, pointing up in head-up mode) ───────────────────────
-    lv_color_t own_col = lv_color_make(255, 255, 255);
-    for (int dy = -OWN_SHIP_SIZE; dy <= OWN_SHIP_SIZE; dy++) {
-        int half_w = (int)((OWN_SHIP_SIZE - abs(dy)) * 0.6f * UI_PX_ASPECT_X + 0.5f);
-        int py = DISPLAY_CY + dy;
-        if (py < 0 || py >= 480) continue;
-        for (int dx = -half_w; dx <= half_w; dx++) {
-            int px = DISPLAY_CX + dx;
-            if (px >= 0 && px < 480) {
-                if (abs(dx) == half_w || dy == -OWN_SHIP_SIZE || dy == OWN_SHIP_SIZE)
-                    lv_canvas_set_px_color(a_canvas[n], px, py, own_col);
+    // ── Redraw what's different ──────────────────────────────────────────────
+    a_last_draw[n] = now;
+    a_force[n] = false;
+    if (next.range_idx != cur.range_idx) {
+        lv_obj_invalidate(a_bg[n]);                            // rings and everything on them
+    } else {
+        DirtyAreas d;
+        if (next.north.x != cur.north.x || next.north.y != cur.north.y) {
+            d.add(north_area(cur.north));
+            d.add(north_area(next.north));
+        }
+        for (int t = 0; t < AIS_MAX_TARGETS; t++) {
+            if (!same_triangle(cur.t[t], next.t[t])) {
+                if (cur.t[t].shown)  d.add(cur.t[t].p, 3, 2);
+                if (next.t[t].shown) d.add(next.t[t].p, 3, 2);
+            }
+            if (!same_name(cur.t[t], next.t[t])) {
+                if (cur.t[t].shown && cur.t[t].named)   d.add(cur.t[t].name_at);
+                if (next.t[t].shown && next.t[t].named) d.add(next.t[t].name_at);
             }
         }
+        d.flush(a_bg[n]);
     }
+    cur = next;
 
-    // ── AIS targets ──────────────────────────────────────────────────────────
-    int visible_count = 0;
-    if (g_ais_mutex && xSemaphoreTake(g_ais_mutex, pdMS_TO_TICKS(20))) {
-        const uint32_t now_locked = millis();   // not now: a target may have arrived since
-        for (int t = 0; t < g_ais.count; t++) {
-            const AisTarget& tg = g_ais.t[t];
-            if (AisTargets::expired(tg, now_locked)) continue;   // not heard from for 10 minutes
-            if (isnan(own_lat) || isnan(own_lon)) continue;
+    // ── Info labels (one that says the same isn't redrawn: LVGL_Driver.cpp) ──
+    char buf[48];
+    snprintf(buf, sizeof(buf), range >= 1.0f ? "%.0f NM" : "%.1f NM", range);
+    lv_label_set_text(a_range_lbl[n], buf);
 
-            float dist_m = haversine_m(own_lat, own_lon,
-                                       tg.lat, tg.lon);
-            if (dist_m > range_m) continue;
+    const char* l = get_custom_label(n, 1);
+    if (!l[0]) l = "SOG";
+    if (isnan(own_sog)) snprintf(buf, sizeof(buf), "%s ---", l);
+    else snprintf(buf, sizeof(buf), "%s %.1f %s", l, own_sog, speed_unit_label());
+    lv_label_set_text(a_sog_lbl[n], buf);
 
-            float brg = bearing_deg(own_lat, own_lon,
-                                    tg.lat, tg.lon);
-            // Head-up rotation uses heading (falls back to COG)
-            float ref_rot = isnan(ref_hdg) ? 0.0f : ref_hdg;
-            float rel_brg = brg - ref_rot;
-            float rel_rad = rel_brg * DEG_TO_RAD;
-            float r_px = (dist_m / range_m) * PLOT_RADIUS;
-            int tx = DISPLAY_CX + (int)(r_px * sinf(rel_rad) * UI_PX_ASPECT_X);
-            int ty = DISPLAY_CY - (int)(r_px * cosf(rel_rad));
+    l = get_custom_label(n, 0);
+    if (!l[0]) l = "COG";
+    if (isnan(own_cog)) snprintf(buf, sizeof(buf), "%s ---", l);
+    else snprintf(buf, sizeof(buf), "%s %03d\xc2\xb0", l, (((int)lroundf(own_cog) % 360) + 360) % 360);
+    lv_label_set_text(a_cog_lbl[n], buf);
 
-            // Target COG relative to screen (head-up)
-            float tgt_cog = tg.cog - ref_rot;
-            float ta = tgt_cog * DEG_TO_RAD;
-
-            lv_color_t tgt_col = lv_color_make(0, 180, 255);
-            // Bow
-            int bx = tx + (int)(TARGET_SIZE * sinf(ta) * UI_PX_ASPECT_X);
-            int by = ty - (int)(TARGET_SIZE * cosf(ta));
-            // Port
-            int plx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta + 2.4f) * UI_PX_ASPECT_X);
-            int ply = ty - (int)(TARGET_SIZE * 0.5f * cosf(ta + 2.4f));
-            // Starboard
-            int srx = tx + (int)(TARGET_SIZE * 0.5f * sinf(ta - 2.4f) * UI_PX_ASPECT_X);
-            int sry = ty - (int)(TARGET_SIZE * 0.5f * cosf(ta - 2.4f));
-
-            canvas_line(a_canvas[n], bx, by, plx, ply, tgt_col);
-            canvas_line(a_canvas[n], plx, ply, srx, sry, tgt_col);
-            canvas_line(a_canvas[n], srx, sry, bx, by, tgt_col);
-
-            // Name label for close targets
-            if (dist_m < range_m * 0.5f) {
-                char mmsi[12] = "";
-                if (tg.mmsi) snprintf(mmsi, sizeof(mmsi), "%lu", (unsigned long)tg.mmsi);
-                const char* label = tg.name[0] ? tg.name : mmsi;
-                lv_draw_label_dsc_t lbl_dsc;
-                lv_draw_label_dsc_init(&lbl_dsc);
-                lbl_dsc.color = lv_color_make(0, 150, 220);
-                lbl_dsc.font = &inter_16;
-                lv_point_t lbl_size;
-                lv_txt_get_size(&lbl_size, label, lbl_dsc.font, 0, 0, 200, LV_TEXT_FLAG_NONE);
-                lv_canvas_draw_text(a_canvas[n],
-                    tx - lbl_size.x / 2, ty + TARGET_SIZE + 2,
-                    lbl_size.x + 4, &lbl_dsc, label);
-            }
-            visible_count++;
-        }
-        xSemaphoreGive(g_ais_mutex);
-    }
-
-    // ── Update info labels ───────────────────────────────────────────────────
-    if (a_range_lbl[n]) {
-        char buf[32];
-        snprintf(buf, sizeof(buf), range >= 1.0f ? "%.0f NM" : "%.1f NM", range);
-        lv_label_set_text(a_range_lbl[n], buf);
-    }
-    if (a_sog_lbl[n]) {
-        char buf[48];
-        const char* l = get_custom_label(n, 1);
-        if (!l[0]) l = "SOG";
-        if (isnan(own_sog)) snprintf(buf, sizeof(buf), "%s ---", l);
-        else snprintf(buf, sizeof(buf), "%s %.1f %s", l, own_sog, speed_unit_label());
-        lv_label_set_text(a_sog_lbl[n], buf);
-    }
-    if (a_cog_lbl[n]) {
-        char buf[48];
-        const char* l = get_custom_label(n, 0);
-        if (!l[0]) l = "COG";
-        if (isnan(own_cog))
-            snprintf(buf, sizeof(buf), "%s ---", l);
-        else
-            snprintf(buf, sizeof(buf), "%s %03d\xc2\xb0", l, (((int)lroundf(own_cog) % 360) + 360) % 360);
-        lv_label_set_text(a_cog_lbl[n], buf);
-    }
-    if (a_tgt_lbl[n]) {
-        char buf[16];
-        snprintf(buf, sizeof(buf), "TGT: %d", visible_count);
-        lv_label_set_text(a_tgt_lbl[n], buf);
-    }
-
-    lv_obj_invalidate(a_canvas[n]);
+    snprintf(buf, sizeof(buf), "TGT: %d", visible);
+    lv_label_set_text(a_tgt_lbl[n], buf);
 }
 
 // ─── Public: Destroy ─────────────────────────────────────────────────────────
@@ -407,16 +477,10 @@ void ais_display_destroy(int n) {
     if (n < 0 || n >= NUM_SCREENS) return;
 
     if (a_bg[n]) { lv_obj_del(a_bg[n]); a_bg[n] = NULL; }
-    a_canvas[n] = NULL;
     a_range_lbl[n] = NULL;
     a_sog_lbl[n] = NULL;
     a_cog_lbl[n] = NULL;
     a_tgt_lbl[n] = NULL;
-
-    if (a_cbuf[n]) {
-        heap_caps_free(a_cbuf[n]);
-        a_cbuf[n] = NULL;
-    }
 }
 
 // ─── Public: Fetch AIS targets from Signal K REST API ────────────────────────

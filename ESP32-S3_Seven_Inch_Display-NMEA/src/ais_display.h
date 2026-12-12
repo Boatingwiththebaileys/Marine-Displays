@@ -22,13 +22,17 @@ typedef enum {
 // Create the AIS radar display on the given screen (screen_num 0-4).
 void ais_display_create(int screen_num);
 
-// Redraw the AIS display with current data.
+// Redraw what has changed on the AIS display, at most twice a second.
 // own_lat, own_lon: own ship position (degrees)
 // own_cog: own course over ground (degrees true)
 // own_sog: own speed over ground (knots)
 // own_hdg: own heading (degrees true) — used for head-up north indicator
 void ais_display_update(int screen_num, float own_lat, float own_lon,
                         float own_cog, float own_sog, float own_hdg);
+
+// Call from loop(): saves a range changed with the + and - buttons, once that
+// screen is left
+void ais_display_poll(void);
 
 // Remove all LVGL objects owned by the AIS display for the given screen.
 void ais_display_destroy(int screen_num);

@@ -96,6 +96,9 @@ void load_preferences();
 // From loop(): brings the NVS copy of the screen settings up to date after
 // a save that went to the SD card only (once the settings pages close)
 void screen_config_nvs_sync();
+// Saves screen settings changed on the display itself (the AIS range). False
+// if internal RAM is too short for now: try again later.
+bool save_screen_configs_now();
 
 // Dump loaded `screen_configs` to the log for debugging
 void dump_screen_configs();

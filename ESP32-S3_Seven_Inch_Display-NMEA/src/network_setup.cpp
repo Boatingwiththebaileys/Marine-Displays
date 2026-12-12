@@ -683,6 +683,35 @@ void screen_config_nvs_sync() {
                   (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 
+bool save_screen_configs_now() {
+    // The SD card's copy is the one loaded at start-up
+    if (SD_MMC.cardType() != CARD_NONE) {
+        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < 20 * 1024) {       // the card needs some
+            Serial.println("[SAVE] Low internal RAM, screen settings not saved yet");
+            return false;
+        }
+        const size_t total = sizeof(ScreenConfig) * NUM_SCREENS;
+        if (!SD_MMC.exists("/config")) SD_MMC.mkdir("/config");
+        File f = SD_MMC.open("/config/screens.bin.tmp", FILE_WRITE);
+        size_t wrote = 0;
+        if (f) {
+            wrote = f.write((const uint8_t *)screen_configs, total);
+            f.flush();
+            f.close();
+        }
+        if (wrote == total) {
+            SD_MMC.remove("/config/screens.bin");
+            SD_MMC.rename("/config/screens.bin.tmp", "/config/screens.bin");
+        } else {
+            SD_MMC.remove("/config/screens.bin.tmp");
+            Serial.printf("[SAVE] Couldn't write /config/screens.bin (%u of %u bytes), old one kept\n",
+                          (unsigned)wrote, (unsigned)total);
+        }
+    }
+    screens_nvs_mark_dirty();
+    return true;
+}
+
 void save_preferences(bool skip_screen_blobs = false) {
     preferences.end();
     if (!preferences.begin(SETTINGS_NAMESPACE, false)) {
@@ -2182,6 +2211,7 @@ void handle_gauges_screen() {
     // ── AIS Display config ───────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_AIS) {
     html += "<h4>AIS Radar Settings</h4>";
+    html += "<p style='color:#aaa;'>The + and &minus; buttons on the display change the range too.</p>";
     html += "<div style='margin-bottom:8px;'><label>Range: <select name='ais_range_" + String(s) + "'>";
     const char* aisRangeNames[] = {"0.1 NM","0.5 NM","1 NM","2 NM","5 NM","10 NM","20 NM"};
     for (int ar = 0; ar < 7; ar++) {
@@ -2507,7 +2537,7 @@ void handle_gauges_screen() {
     // ── Anchor Alarm config ───────────────────────────────────────────────
     if (displayType == DISPLAY_TYPE_ANCHOR) {
     html += "<h4>Anchor Alarm Settings</h4>";
-    html += "<p style='color:#aaa;'>Use <b>Drop Here</b> on the display to set the anchor at the boat's position, the arrows to move it, and [&minus;]/[+] to adjust the alarm radius. Arm/disarm the alarm with the ALARM button.</p>";
+    html += "<p style='color:#aaa;'>Use <b>Drop Here</b> on the display to set the anchor at the boat's position, and [&minus;]/[+] to adjust the alarm radius. To move the anchor, use the arrows and then the green tick. Arm/disarm the alarm with the ALARM button. To lift the anchor, tap <b>Anchor Set</b> twice: that turns the alarm off and clears the track.</p>";
     html += "<p style='color:#aaa;'>While the alarm is on, a red banner flashes over every screen if the boat leaves the circle or no GPS position arrives for 10 seconds. It also turns the screen back on. <b>This display has no buzzer, so the alarm makes no sound.</b></p>";
     html += "<p style='color:#aaa;'>GPS position is required (NMEA 2000 PGN 129025/129029). Track history is stored in RAM and lost on reboot.</p>";
     // Depth source — stored in number_path (unused for anchor display type)

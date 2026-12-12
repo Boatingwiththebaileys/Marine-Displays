@@ -258,6 +258,8 @@ void Lvgl_Display_LCD( lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_
 #include "tap_reset.h"
 volatile bool g_full_brightness_request = false;
 static TapCounter g_tap_counter;
+// For buttons that get tapped quickly: this touch isn't one of the 5 taps
+void tap_reset_ignore_press() { g_tap_counter.ignore_press(); }
 extern lv_obj_t *ui_Settings;
 // Taps on the Settings panel are for its controls (brightness slider etc.),
 // so they don't count towards the 5-tap reset.
