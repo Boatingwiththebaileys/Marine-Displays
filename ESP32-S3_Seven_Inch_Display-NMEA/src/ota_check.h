@@ -29,7 +29,7 @@ static String ota_check_html(const char* board_key, const char* current_version)
     h += F(
         "var BASE='https://boatingwiththebaileys.github.io/Marine-Displays/';"
         "var st=document.getElementById('updst'),rows=document.getElementById('updrows'),"
-            "prog=document.getElementById('updprog'),busy=false;"
+            "prog=document.getElementById('updprog'),busy=false,missing=0;"
         // v1.2.3 / v1.2.3-beta.4 -> [1,2,3,4] (a release sorts after its betas); else null
         "function pv(v){var m=/^v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-beta\\.(\\d+))?$/.exec(v||'');"
             "return m?[+m[1],+m[2],+m[3],m[4]===undefined?1e9:+m[4]]:null;}"
@@ -37,7 +37,7 @@ static String ota_check_html(const char* board_key, const char* current_version)
             "for(var i=0;i<4;i++){if(a[i]!=b[i])return a[i]<b[i]?-1:1;}return 0;}"
         "function man(ch){var dir=ch=='beta'?'beta/':'';"
             "return fetch(BASE+dir+'manifest-'+BOARD+'.json',{cache:'no-store'})"
-            ".then(function(r){return r.ok?r.json():null;})"
+            ".then(function(r){if(r.status==404)missing++;return r.ok?r.json():null;})"
             ".then(function(m){if(!m||!m.version||m.version=='dev')return null;"
                 "var ps=(m.builds&&m.builds[0]&&m.builds[0].parts)||[],app=null;"
                 "for(var i=0;i<ps.length;i++)if(/app\\.bin$/.test(ps[i].path))app=ps[i].path;"
@@ -72,6 +72,9 @@ static String ota_check_html(const char* board_key, const char* current_version)
                 "Check this phone or computer has internet, then try again.';});}"
         "Promise.all([man('stable'),man('beta')]).then(function(rs){"
             "rs=rs.filter(function(r){return r;});"
+            // The site answered, but has nothing for this display: not an internet problem
+            "if(missing==2){st.textContent='No firmware has been published for this display yet. "
+                "You can still upload a file below.';return;}"
             "if(!rs.length){st.textContent='Can\\u2019t reach the installer site. This phone or computer "
                 "needs internet access to check. You can still upload a file below.';return;}"
             "var newer=rs.filter(function(r){return cmp(r.ver,CUR)>0;});"
