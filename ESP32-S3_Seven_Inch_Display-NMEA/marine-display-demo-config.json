@@ -1,0 +1,2648 @@
+{
+  "file": "marine-display-config",
+  "version": 1,
+  "board": "ESP32-S3 7 inch (800x480)",
+  "firmware": "1.1.3-a641cc6",
+  "device": {
+    "brightness_percent": 50,
+    "brightness_level": 0,
+    "auto_scroll_s": 0,
+    "no_data_after_s": 120,
+    "screen_off_min": 0,
+    "rotate_180": true,
+    "unit_system": 3,
+    "own_mmsi": ""
+  },
+  "network": {
+    "ssid": "",
+    "password": "",
+    "hostname": "",
+    "wifi_wait_s": 15,
+    "signalk_host": "",
+    "signalk_port": 0
+  },
+  "nmea2000": {
+    "source": "off",
+    "gateway_format": 0,
+    "gateway_protocol": "tcp",
+    "gateway_host": "",
+    "gateway_port": 0
+  },
+  "nmea0183": {
+    "port": "demo",
+    "baud": 4800,
+    "auto_reconnect": true
+  },
+  "i2c_sensor": {
+    "source": "demo",
+    "forward_axis": "-Y",
+    "up_axis": "+Z"
+  },
+  "screens": [
+    {
+      "screen": 1,
+      "display_type": 15,
+      "display_type_name": "Navigation",
+      "labels": [
+        "Speed",
+        "Depth",
+        "Heading",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "Temp",
+        "",
+        "Temp",
+        ""
+      ],
+      "decimals": [
+        1,
+        1,
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        0,
+        -1,
+        0,
+        -1,
+        -1
+      ],
+      "gauge": {
+        "background": "Custom Color",
+        "show_bottom": false,
+        "paths": [
+          "1",
+          "0"
+        ],
+        "icons": [
+          {
+            "path": "",
+            "position": 0
+          },
+          {
+            "path": "",
+            "position": 2
+          }
+        ],
+        "calibration": [
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ],
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ]
+        ],
+        "zones": [
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ],
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ]
+        ],
+        "needles": [
+          {
+            "color": "#ffffff",
+            "width": 10,
+            "inner": 142,
+            "outer": 210,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          },
+          {
+            "color": "#FF8800",
+            "width": 8,
+            "inner": 142,
+            "outer": 200,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          }
+        ]
+      },
+      "number": {
+        "path": "30",
+        "font_size": 2,
+        "font_color": "#ffffff",
+        "background_color": "#000000"
+      },
+      "dual": {
+        "top_path": "",
+        "top_font_size": 1,
+        "top_font_color": "#FFFFFF",
+        "bottom_path": "",
+        "bottom_font_size": 1,
+        "bottom_font_color": "#FFFFFF"
+      },
+      "values": [
+        {
+          "path": "1",
+          "font_size": 1,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "10",
+          "font_size": 1,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "11",
+          "font_size": 1,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "18",
+          "font_size": 1,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "12",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "13",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        }
+      ],
+      "gauge_value": {
+        "center_path": "1",
+        "center_font_size": 2,
+        "center_font_color": "#ffffff"
+      },
+      "graph": {
+        "chart_type": 0,
+        "time_range": 0,
+        "path_2": "",
+        "color_2": ""
+      },
+      "position": {
+        "latlon_color": "",
+        "time_color": "",
+        "divider_color": ""
+      },
+      "sources": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "navigation": {
+        "fields": [
+          {
+            "field": "left_tape",
+            "path": "1089",
+            "color": "#ffff00",
+            "plus_sign": false
+          },
+          {
+            "field": "right_tape",
+            "path": "1010",
+            "color": "#ffff00",
+            "plus_sign": false
+          },
+          {
+            "field": "heading_tape",
+            "path": "1210",
+            "color": "#ffff00",
+            "plus_sign": false
+          },
+          {
+            "field": "left_top",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "left_bottom",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "right_top",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "right_bottom",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "corner_top_left",
+            "path": "1211",
+            "color": "#ffffff",
+            "plus_sign": true,
+            "size": 1
+          },
+          {
+            "field": "corner_top_right",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 1
+          },
+          {
+            "field": "corner_bottom_left",
+            "path": "1212",
+            "color": "#ffffff",
+            "plus_sign": true,
+            "size": 1
+          },
+          {
+            "field": "corner_bottom_right",
+            "path": "1052",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 1
+          }
+        ],
+        "attitude_paths": [
+          "1211",
+          "1212"
+        ],
+        "tapes": [
+          {
+            "range": 6,
+            "graph": false,
+            "graph_time_range": 3,
+            "graph_color": "#00e040",
+            "centre_line": true,
+            "current_line": false,
+            "stat": "average"
+          },
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 3,
+            "graph_color": "#0000ff",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "average"
+          }
+        ],
+        "ground_grid": "moving",
+        "grid_spread": 30,
+        "grid_tile_size": 100
+      },
+      "dial": {
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      },
+      "dial_2": {
+        "path": "",
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      }
+    },
+    {
+      "screen": 2,
+      "display_type": 5,
+      "display_type_name": "Graph",
+      "labels": [
+        "Speed Through Water",
+        "Rate of Turn",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "decimals": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "gauge": {
+        "background": "Custom Color",
+        "show_bottom": false,
+        "paths": [
+          "",
+          ""
+        ],
+        "icons": [
+          {
+            "path": "",
+            "position": 0
+          },
+          {
+            "path": "",
+            "position": 2
+          }
+        ],
+        "calibration": [
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ],
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ]
+        ],
+        "zones": [
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ],
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ]
+        ],
+        "needles": [
+          {
+            "color": "#FFFFFF",
+            "width": 10,
+            "inner": 142,
+            "outer": 210,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          },
+          {
+            "color": "#FF8800",
+            "width": 8,
+            "inner": 142,
+            "outer": 200,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          }
+        ]
+      },
+      "number": {
+        "path": "1089",
+        "font_size": 2,
+        "font_color": "#00ff04",
+        "background_color": "#000000"
+      },
+      "dual": {
+        "top_path": "",
+        "top_font_size": 1,
+        "top_font_color": "#FFFFFF",
+        "bottom_path": "",
+        "bottom_font_size": 1,
+        "bottom_font_color": "#FFFFFF"
+      },
+      "values": [
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        }
+      ],
+      "gauge_value": {
+        "center_path": "",
+        "center_font_size": 1,
+        "center_font_color": "#FFFFFF"
+      },
+      "graph": {
+        "chart_type": 0,
+        "time_range": 3,
+        "path_2": "1213",
+        "color_2": "#0000ff"
+      },
+      "position": {
+        "latlon_color": "#ffffff",
+        "time_color": "#64dcb4",
+        "divider_color": "#324678"
+      },
+      "sources": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "navigation": {
+        "fields": [
+          {
+            "field": "left_tape",
+            "path": "49",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "right_tape",
+            "path": "50",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "heading_tape",
+            "path": "30",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "left_top",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "left_bottom",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "right_top",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "right_bottom",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false
+          },
+          {
+            "field": "corner_top_left",
+            "path": "130",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_top_right",
+            "path": "0",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_left",
+            "path": "131",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_right",
+            "path": "71",
+            "color": "#ffffff",
+            "plus_sign": false,
+            "size": 0
+          }
+        ],
+        "attitude_paths": [
+          "130",
+          "131"
+        ],
+        "tapes": [
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          },
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          }
+        ],
+        "ground_grid": "off",
+        "grid_spread": 30,
+        "grid_tile_size": 100
+      },
+      "dial": {
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      },
+      "dial_2": {
+        "path": "",
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      }
+    },
+    {
+      "screen": 3,
+      "display_type": 17,
+      "display_type_name": "Dual Dial Gauge",
+      "labels": [
+        "Speed Through Water",
+        "Depth",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "decimals": [
+        1,
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "gauge": {
+        "background": "",
+        "show_bottom": false,
+        "paths": [
+          "",
+          ""
+        ],
+        "icons": [
+          {
+            "path": "",
+            "position": 0
+          },
+          {
+            "path": "",
+            "position": 2
+          }
+        ],
+        "calibration": [
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ],
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ]
+        ],
+        "zones": [
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ],
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ]
+        ],
+        "needles": [
+          {
+            "color": "#FFFFFF",
+            "width": 10,
+            "inner": 142,
+            "outer": 210,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          },
+          {
+            "color": "#FF8800",
+            "width": 8,
+            "inner": 142,
+            "outer": 200,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          }
+        ]
+      },
+      "number": {
+        "path": "1089",
+        "font_size": 2,
+        "font_color": "#ffffff",
+        "background_color": "#000000"
+      },
+      "dual": {
+        "top_path": "3",
+        "top_font_size": 1,
+        "top_font_color": "#ffffff",
+        "bottom_path": "104",
+        "bottom_font_size": 1,
+        "bottom_font_color": "#ffffff"
+      },
+      "values": [
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "0",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "0",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        }
+      ],
+      "gauge_value": {
+        "center_path": "",
+        "center_font_size": 1,
+        "center_font_color": "#FFFFFF"
+      },
+      "graph": {
+        "chart_type": 0,
+        "time_range": 2,
+        "path_2": "48",
+        "color_2": "#ff0000"
+      },
+      "position": {
+        "latlon_color": "#ffffff",
+        "time_color": "#64dcb4",
+        "divider_color": "#324678"
+      },
+      "sources": [
+        "1060",
+        "1061",
+        "1062",
+        "1057",
+        "1055",
+        "1210",
+        "1074",
+        "1089",
+        "1072",
+        "1073",
+        "1086",
+        "1087"
+      ],
+      "navigation": {
+        "fields": [
+          {
+            "field": "left_tape",
+            "path": "43",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_tape",
+            "path": "50",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "heading_tape",
+            "path": "30",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_top",
+            "path": "49",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_bottom",
+            "path": "42",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_top",
+            "path": "60",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_bottom",
+            "path": "71",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "corner_top_left",
+            "path": "61",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_top_right",
+            "path": "62",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_left",
+            "path": "33",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_right",
+            "path": "135",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          }
+        ],
+        "attitude_paths": [
+          "130",
+          "131"
+        ],
+        "tapes": [
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          },
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          }
+        ],
+        "ground_grid": "off",
+        "grid_spread": 30,
+        "grid_tile_size": 100
+      },
+      "dial": {
+        "set_up": true,
+        "min": 0,
+        "max": 14,
+        "angle_min": -135,
+        "angle_max": 135,
+        "angle_zero": null,
+        "major_step": 0,
+        "minor_ticks": 4,
+        "scale_decimals": -1,
+        "show_value": true,
+        "show_unit": true,
+        "show_peak_markers": true,
+        "show_peak_values": true,
+        "value_sector_color": false,
+        "show_numbers": true,
+        "show_label": true,
+        "value_size": 2,
+        "hub_size": 2,
+        "smoothing": 1,
+        "face_opacity": 100,
+        "background_color": "#000000",
+        "face_color": "#16202c",
+        "rim_color": "#9aa0a6",
+        "band_color": "#3c434b",
+        "tick_color": "#ffffff",
+        "needle_color": "#ffffff",
+        "value_color": "#ffffff",
+        "hub_color": "#000000",
+        "sectors": [
+          {
+            "on": true,
+            "from": 10,
+            "to": 12,
+            "color": "#f5c400",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 12,
+            "to": 14,
+            "color": "#e5322d",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 6,
+            "to": 8,
+            "color": "#2ea043",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 40,
+            "to": 60,
+            "color": "#2f81f7",
+            "buzzer": false
+          }
+        ]
+      },
+      "dial_2": {
+        "path": "1010",
+        "set_up": true,
+        "min": 0,
+        "max": 20,
+        "angle_min": -135,
+        "angle_max": 135,
+        "angle_zero": null,
+        "major_step": 0,
+        "minor_ticks": 4,
+        "scale_decimals": -1,
+        "show_value": true,
+        "show_unit": true,
+        "show_peak_markers": true,
+        "show_peak_values": true,
+        "value_sector_color": false,
+        "show_numbers": true,
+        "show_label": true,
+        "value_size": 2,
+        "hub_size": 2,
+        "smoothing": 1,
+        "face_opacity": 100,
+        "background_color": "#000000",
+        "face_color": "#16202c",
+        "rim_color": "#9aa0a6",
+        "band_color": "#3c434b",
+        "tick_color": "#ffffff",
+        "needle_color": "#ffffff",
+        "value_color": "#ffffff",
+        "hub_color": "#000000",
+        "sectors": [
+          {
+            "on": true,
+            "from": 2,
+            "to": 4,
+            "color": "#f5c400",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 0,
+            "to": 2,
+            "color": "#e5322d",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 15,
+            "color": "#2ea043",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 40,
+            "to": 60,
+            "color": "#2f81f7",
+            "buzzer": false
+          }
+        ]
+      }
+    },
+    {
+      "screen": 4,
+      "display_type": 10,
+      "display_type_name": "Anchor Alarm",
+      "labels": [
+        "Time",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "decimals": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "gauge": {
+        "background": "Custom Color",
+        "show_bottom": false,
+        "paths": [
+          "",
+          ""
+        ],
+        "icons": [
+          {
+            "path": "",
+            "position": 0
+          },
+          {
+            "path": "",
+            "position": 2
+          }
+        ],
+        "calibration": [
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ],
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ]
+        ],
+        "zones": [
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ],
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ]
+        ],
+        "needles": [
+          {
+            "color": "#FFFFFF",
+            "width": 10,
+            "inner": 142,
+            "outer": 210,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          },
+          {
+            "color": "#FF8800",
+            "width": 8,
+            "inner": 142,
+            "outer": 200,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          }
+        ]
+      },
+      "number": {
+        "path": "1010",
+        "font_size": 2,
+        "font_color": "#ffffff",
+        "background_color": "#000000"
+      },
+      "dual": {
+        "top_path": "",
+        "top_font_size": 1,
+        "top_font_color": "#FFFFFF",
+        "bottom_path": "",
+        "bottom_font_size": 1,
+        "bottom_font_color": "#FFFFFF"
+      },
+      "values": [
+        {
+          "path": "1117",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "1070",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "1073",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "1062",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "1115",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "1071",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "1072",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "1063",
+          "font_size": 0,
+          "font_color": "#ffffff",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        }
+      ],
+      "gauge_value": {
+        "center_path": "",
+        "center_font_size": 1,
+        "center_font_color": "#FFFFFF"
+      },
+      "graph": {
+        "chart_type": 0,
+        "time_range": 3,
+        "path_2": "0",
+        "color_2": "#ff0000"
+      },
+      "position": {
+        "latlon_color": "",
+        "time_color": "",
+        "divider_color": ""
+      },
+      "sources": [
+        "1020",
+        "1021",
+        "1073",
+        "1072",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "navigation": {
+        "fields": [
+          {
+            "field": "left_tape",
+            "path": "43",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_tape",
+            "path": "50",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "heading_tape",
+            "path": "30",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_top",
+            "path": "49",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_bottom",
+            "path": "42",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_top",
+            "path": "60",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_bottom",
+            "path": "71",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "corner_top_left",
+            "path": "61",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_top_right",
+            "path": "62",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_left",
+            "path": "33",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_right",
+            "path": "135",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          }
+        ],
+        "attitude_paths": [
+          "130",
+          "131"
+        ],
+        "tapes": [
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          },
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          }
+        ],
+        "ground_grid": "off",
+        "grid_spread": 30,
+        "grid_tile_size": 100
+      },
+      "dial": {
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      },
+      "dial_2": {
+        "path": "",
+        "set_up": false,
+        "min": 0,
+        "max": 0,
+        "angle_min": 0,
+        "angle_max": 0,
+        "angle_zero": 0,
+        "major_step": 0,
+        "minor_ticks": 0,
+        "scale_decimals": 0,
+        "show_value": false,
+        "show_unit": false,
+        "show_peak_markers": false,
+        "show_peak_values": false,
+        "value_sector_color": false,
+        "show_numbers": false,
+        "show_label": false,
+        "value_size": 0,
+        "hub_size": 0,
+        "smoothing": 0,
+        "face_opacity": 0,
+        "background_color": "",
+        "face_color": "",
+        "rim_color": "",
+        "band_color": "",
+        "tick_color": "",
+        "needle_color": "",
+        "value_color": "",
+        "hub_color": "",
+        "sectors": [
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": 0,
+            "to": 0,
+            "color": "",
+            "buzzer": false
+          }
+        ]
+      }
+    },
+    {
+      "screen": 5,
+      "display_type": 8,
+      "display_type_name": "AIS",
+      "labels": [
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "decimals": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "gauge": {
+        "background": "",
+        "show_bottom": false,
+        "paths": [
+          "1214",
+          ""
+        ],
+        "icons": [
+          {
+            "path": "",
+            "position": 0
+          },
+          {
+            "path": "",
+            "position": 2
+          }
+        ],
+        "calibration": [
+          [
+            {
+              "angle": 9,
+              "value": 0
+            },
+            {
+              "angle": 31,
+              "value": 0
+            },
+            {
+              "angle": 33,
+              "value": 0
+            },
+            {
+              "angle": 66,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ],
+          [
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            },
+            {
+              "angle": 0,
+              "value": 0
+            }
+          ]
+        ],
+        "zones": [
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "#000000",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ],
+          [
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            },
+            {
+              "min": 0,
+              "max": 0,
+              "color": "",
+              "transparent": 0,
+              "buzzer": false
+            }
+          ]
+        ],
+        "needles": [
+          {
+            "color": "#FFFFFF",
+            "width": 10,
+            "inner": 142,
+            "outer": 210,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          },
+          {
+            "color": "#FF8800",
+            "width": 8,
+            "inner": 142,
+            "outer": 200,
+            "center_x": 240,
+            "center_y": 240,
+            "rounded": false,
+            "gradient": false,
+            "foreground": true
+          }
+        ]
+      },
+      "number": {
+        "path": "1089",
+        "font_size": 2,
+        "font_color": "#FFFFFF",
+        "background_color": "#000000"
+      },
+      "dual": {
+        "top_path": "",
+        "top_font_size": 1,
+        "top_font_color": "#FFFFFF",
+        "bottom_path": "",
+        "bottom_font_size": 1,
+        "bottom_font_color": "#FFFFFF"
+      },
+      "values": [
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF"
+        },
+        {
+          "path": "0",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "0",
+          "font_size": 0,
+          "font_color": "#ffffff"
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        },
+        {
+          "path": "",
+          "font_size": 0,
+          "font_color": "#FFFFFF",
+          "low_alarm": 0,
+          "high_alarm": 0,
+          "low_buzzer": false,
+          "high_buzzer": false
+        }
+      ],
+      "gauge_value": {
+        "center_path": "",
+        "center_font_size": 1,
+        "center_font_color": "#FFFFFF"
+      },
+      "graph": {
+        "chart_type": 0,
+        "time_range": 0,
+        "path_2": "",
+        "color_2": ""
+      },
+      "position": {
+        "latlon_color": "",
+        "time_color": "",
+        "divider_color": ""
+      },
+      "sources": [
+        "1027",
+        "1021",
+        "1073",
+        "1072",
+        "1033",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+      ],
+      "navigation": {
+        "fields": [
+          {
+            "field": "left_tape",
+            "path": "43",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_tape",
+            "path": "50",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "heading_tape",
+            "path": "30",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_top",
+            "path": "49",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "left_bottom",
+            "path": "42",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_top",
+            "path": "60",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "right_bottom",
+            "path": "71",
+            "color": "#FFFFFF",
+            "plus_sign": false
+          },
+          {
+            "field": "corner_top_left",
+            "path": "61",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_top_right",
+            "path": "62",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_left",
+            "path": "33",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          },
+          {
+            "field": "corner_bottom_right",
+            "path": "135",
+            "color": "#FFFFFF",
+            "plus_sign": false,
+            "size": 0
+          }
+        ],
+        "attitude_paths": [
+          "130",
+          "131"
+        ],
+        "tapes": [
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          },
+          {
+            "range": 0,
+            "graph": false,
+            "graph_time_range": 2,
+            "graph_color": "#00E040",
+            "centre_line": false,
+            "current_line": false,
+            "stat": "none"
+          }
+        ],
+        "ground_grid": "off",
+        "grid_spread": 30,
+        "grid_tile_size": 100
+      },
+      "dial": {
+        "set_up": true,
+        "min": 0,
+        "max": 14,
+        "angle_min": -225,
+        "angle_max": 45,
+        "angle_zero": null,
+        "major_step": 0,
+        "minor_ticks": 4,
+        "scale_decimals": -1,
+        "show_value": true,
+        "show_unit": true,
+        "show_peak_markers": true,
+        "show_peak_values": true,
+        "value_sector_color": false,
+        "show_numbers": true,
+        "show_label": true,
+        "value_size": 2,
+        "hub_size": 1,
+        "smoothing": 1,
+        "face_opacity": 100,
+        "background_color": "#000000",
+        "face_color": "#16202c",
+        "rim_color": "#9aa0a6",
+        "band_color": "#3c434b",
+        "tick_color": "#ffffff",
+        "needle_color": "#ffffff",
+        "value_color": "#ffffff",
+        "hub_color": "#000000",
+        "sectors": [
+          {
+            "on": true,
+            "from": 6,
+            "to": 8,
+            "color": "#3edb29",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 12,
+            "to": 14,
+            "color": "#e5322d",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 10,
+            "to": 12,
+            "color": "#f5c400",
+            "buzzer": false
+          },
+          {
+            "on": false,
+            "from": -1.5,
+            "to": -2,
+            "color": "#e5322d",
+            "buzzer": false
+          }
+        ]
+      },
+      "dial_2": {
+        "path": "1214",
+        "set_up": true,
+        "min": -2,
+        "max": 4,
+        "angle_min": -225,
+        "angle_max": 45,
+        "angle_zero": null,
+        "major_step": 0,
+        "minor_ticks": 4,
+        "scale_decimals": -1,
+        "show_value": true,
+        "show_unit": true,
+        "show_peak_markers": true,
+        "show_peak_values": true,
+        "value_sector_color": false,
+        "show_numbers": true,
+        "show_label": true,
+        "value_size": 2,
+        "hub_size": 1,
+        "smoothing": 1,
+        "face_opacity": 100,
+        "background_color": "#000000",
+        "face_color": "#16202c",
+        "rim_color": "#9aa0a6",
+        "band_color": "#3c434b",
+        "tick_color": "#ffffff",
+        "needle_color": "#ffffff",
+        "value_color": "#ffffff",
+        "hub_color": "#000000",
+        "sectors": [
+          {
+            "on": true,
+            "from": 2,
+            "to": 3,
+            "color": "#f5c400",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": 3,
+            "to": 4,
+            "color": "#e5322d",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": -1,
+            "to": -1.5,
+            "color": "#f5c400",
+            "buzzer": false
+          },
+          {
+            "on": true,
+            "from": -1.5,
+            "to": -2,
+            "color": "#e5322d",
+            "buzzer": false
+          }
+        ]
+      }
+    }
+  ]
+}
