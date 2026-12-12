@@ -1,0 +1,111 @@
+#ifndef SIGNALK_CONFIG_H
+#define SIGNALK_CONFIG_H
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+
+// Number of screens and parameters
+#define NUM_SCREENS 5
+#define PARAMS_PER_SCREEN 2
+#define TOTAL_PARAMS (NUM_SCREENS * PARAMS_PER_SCREEN)  // 10 total
+
+// Navigation globals (for COMPASS / POSITION display types)
+extern volatile float g_nav_latitude;
+extern volatile float g_nav_longitude;
+extern volatile uint32_t g_nav_pos_ms;   // millis() when it last arrived, 0 = never
+extern char g_nav_datetime[32];
+extern char g_sk_datetime[32];
+extern SemaphoreHandle_t sensor_mutex;
+
+// Parameter indices for each screen
+enum ParamIndex {
+    // Screen 1: RPM + Coolant Temp
+    SCREEN1_RPM = 0,
+    SCREEN1_COOLANT_TEMP = 1,
+    
+    // Screen 2: RPM + Fuel
+    SCREEN2_RPM = 2,
+    SCREEN2_FUEL = 3,
+    
+    // Screen 3: Coolant Temp + Exhaust Temp
+    SCREEN3_COOLANT_TEMP = 4,
+    SCREEN3_EXHAUST_TEMP = 5,
+    
+    // Screen 4: Fuel + Coolant Temp
+    SCREEN4_FUEL = 6,
+    SCREEN4_COOLANT_TEMP = 7,
+    
+    // Screen 5: Oil Pressure + Coolant Temp
+    SCREEN5_OIL_PRESSURE = 8,
+    SCREEN5_COOLANT_TEMP = 9
+};
+
+// Values are stored by data field (data_route_value in nmea2000_config.h), so
+// a field has one value, unit and description wherever it's shown.
+
+// "No data after" (Device Setup): a field that has sent nothing for this many
+// seconds counts as no data, so gauge needles hide and values show "--" until
+// it arrives again. 0 = never (only fields that have never been heard).
+extern uint16_t data_timeout_sec;
+#define DATA_TIMEOUT_DEFAULT_SEC 120
+#define DATA_TIMEOUT_MAX_SEC     3600
+// True if something that arrived at rx_ms (millis, 0 = never) still counts
+bool data_is_live(uint32_t rx_ms);
+// A field's value, or NAN if it has no data (see data_timeout_sec)
+float get_live_value_by_path(const String& path);
+// The same for a gauge (ParamIndex): the field chosen for it
+float get_live_sensor_value(int index);
+// The last value however old, or NAN if never heard
+float get_sensor_value_by_path(const String& path);
+// Text value for a path (e.g. "motoring", or the time). desc: description
+// to use instead of the usual one ("" = keep it). False if it is a number.
+bool get_sensor_text_by_path(const String& path, String& text, String& desc);
+// Wind angle as "45° P" / "45° S" for the value screens; false if not a wind angle.
+bool wind_angle_text(const String& path, String& text);
+void  set_extended_sensor_value(const String& path, float value);  // any core
+// Milliseconds since the path last arrived (UINT32_MAX = never), and the value
+// only if it arrived within max_age_ms (else NAN).
+uint32_t get_sensor_age_ms_by_path(const String& path);
+float get_fresh_value_by_path(const String& path, uint32_t max_age_ms);
+// millis() when the path last arrived; 0 if it never has. A screen can skip
+// re-reading a value that hasn't arrived again since it last looked.
+uint32_t get_sensor_rx_ms_by_path(const String& path);
+// Note that a field with no number of its own (the Time and Date fields) arrived
+void mark_sensor_arrived(const String& path);
+// {"30":0,"43":12}: seconds since each data field heard so far last arrived
+String field_ages_json();
+String get_sensor_unit_by_path(const String& path);
+String get_sensor_description_by_path(const String& path);
+
+// Mutex initialization
+void init_sensor_mutex();
+
+// Signal K control functions
+void enable_signalk(const char* ssid, const char* password, const char* server_ip, uint16_t server_port);
+void disable_signalk();
+// Rebuild and (re)send Signal K subscription list from current configuration
+void refresh_signalk_subscriptions();
+// Subscribe only to paths needed by the active screen (+ background graph screens)
+void subscribe_to_active_screen(int screen_1based);
+// Fetch metadata for all configured paths (gauges, number, dual displays)
+void fetch_all_metadata();
+
+// Enqueue an outgoing message to be sent when WS is connected
+void enqueue_signalk_message(const String &msg);
+// Convert value to angle based on parameter type and position
+int16_t value_to_angle_for_param(float value, int param_type, int position);
+
+// Update needle display from Signal K values for specific screen
+#ifdef __cplusplus
+extern "C" {
+#endif
+void update_needles_for_screen(int screen_num);
+#ifdef __cplusplus
+}
+#endif
+
+#endif // SIGNALK_CONFIG_H
+
