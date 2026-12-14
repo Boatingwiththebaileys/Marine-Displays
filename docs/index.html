@@ -128,15 +128,14 @@
       Installing takes about a minute.
       When <b>updating</b> a screen that's already set up, leave <b>Erase device</b> unticked to keep your settings.</p>
     <div class="whatsnew small">
-      <p style="margin:14px 0 6px"><b>What's new in 1.1.5</b> (<a href="help.html">help guide</a> has the details):</p>
+      <p style="margin:14px 0 6px"><b>What's new in 1.1.6</b> (<a href="help.html">help guide</a> has the details):</p>
       <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Labels from Signal K:</b> the 4" Square, 4.2" RLCD and Round displays now show a path's <b>Display Name</b> from your Signal K server, falling back to its Description. On Signal K Server 2.35 or later you can rename a path with the pencil in the Data Browser. See <a href="help.html#labels">Changing a value's label</a>.</li>
+        <li><b>No data after</b> now covers every screen: Position shows dashes, the Compass heading shows <b>---°</b>, Graph lines leave a gap, and the AIS screen stops drawing targets once your own position is lost. The 4.2" RLCD gets the <b>No data after</b> setting on Device Settings for the first time.</li>
+        <li><b>Graphs:</b> values keep one decimal place (3.6 bar no longer plots as 3), the scale no longer drops below 0 when nothing is negative, the time span shows under the chart, and short time ranges redraw less often.</li>
       </ul>
-      <p style="margin:14px 0 6px"><b>New in 1.1.4:</b></p>
+      <p style="margin:14px 0 6px"><b>New in 1.1.5:</b></p>
       <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Time zone:</b> set your time zone on <b>Device Settings</b>, and tick <b>BST</b> to add an hour for summer time. Time, Date and the Position screen show local time with a small label (GMT, BST, UTC+5:30).</li>
-        <li><b>Position screen</b> (4" Square and 4.2" RLCD): the time, latitude and longitude no longer shift about as the numbers change.</li>
-        <li><b>Pressure units now match Signal K:</b> engine pressure is in bar on Metric and Nautical Metric, and PSI on the Imperial settings. The barometer is in mbar on Metric and UK settings, and inHg on US settings.</li>
+        <li><b>Labels from Signal K:</b> the 4" Square, 4.2" RLCD and Round displays show a path's <b>Display Name</b> from your Signal K server, falling back to its Description. See <a href="help.html#labels">Changing a value's label</a>.</li>
       </ul>
       <p style="margin:8px 0 0"><b>Pressure alarms:</b> if you've set an alarm on a pressure value, check it after updating. Alarm values are in the units shown on your display, so a Metric oil pressure alarm set in mbar needs changing to bar (1500 mbar = <code>1.5</code>), and an Imperial barometer alarm set in PSI needs changing to mbar or inHg.</p>
       <p style="margin:8px 0 0"><b>NMEA 2000 gauges:</b> if you set up a rev counter or tank <b>Gauge</b> on 1.1.0, change its calibration values after updating.
