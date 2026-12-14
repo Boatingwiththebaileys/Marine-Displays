@@ -200,6 +200,13 @@
       <li>Wind angles show which side the wind is on, e.g. <b>45° P</b> or <b>45° S</b>.</li>
       <li><b>--</b> means there's no data for that value: none has arrived yet, the path is wrong, or nothing has arrived for the <a href="#device">No data after</a> time. Gauge needles disappear in the same cases.</li>
     </ul>
+    <h3 id="labels">Changing a value's label</h3>
+    <p>The small label above each value (e.g. "Depth" or "Engine RPM") is set in a different place depending on your display:</p>
+    <ul>
+      <li><b>4" Square, NMEA 2000:</b> type your own label in <b>Display Label (override)</b> next to the field on the configuration page. It's there for Single, Dual and Quad Value screens and the centre value of Gauge + Value. Leave it blank to use the field's name.</li>
+      <li><b>4.2" RLCD:</b> type it in the <b>Label</b> box next to each value. Leave it blank to use the name from Signal K (below).</li>
+      <li><b>4" Square (Signal K) and Round displays:</b> the label comes from your Signal K server, so every display and app using that path shows the same name. The display uses the path's <b>Display Name</b> if it has one, otherwise its <b>Description</b>. To set a Display Name, log in to the server's admin page as an admin and open <b>Data → Browser</b>. On Signal K Server 2.35 or later, click the pencil under the path, type the name and press Enter. On older servers, open <b>Data → Metadata</b>, find the path, click <b>Edit</b>, fill in <b>displayName</b> (use <b>Add Field</b> if it isn't listed) and click <b>Save</b>. Then restart your display, as it reads names when it connects to the server. Keep names short and leave out the units, which the display adds itself.</li>
+    </ul>
     <h3 id="wind">Wind screen (4" Square)</h3>
     <p>A full wind instrument on one screen, for both the Signal K and NMEA 2000 displays:</p>
     <ul>
@@ -250,6 +257,7 @@
     </table></div>
     <p class="small">Words in <i>italics</i> vary from boat to boat.</p>
     <div class="tip"><b>Tip: copy paths from your server</b>In the Signal K server's admin page, open <b>Data Browser</b>. It lists every path your boat is sending, spelled exactly as the display needs it. Copy and paste rather than typing.</div>
+    <p class="small">The label shown above each value is the path's Display Name (or Description) on your server; see <a href="#labels">Changing a value's label</a> to change it.</p>
   </section>
 
   <section id="gauges">
@@ -344,6 +352,7 @@
       <li><b>Network Setup</b> shows a live count of NMEA 2000 messages received, which is a quick check that the bus is connected.</li>
       <li>The display only listens; it never sends anything onto the NMEA 2000 bus.</li>
       <li><b>Time (UTC)</b> and <b>Date (UTC)</b> come from your GPS (PGN 126992 or 129029), and are shown in the time zone set in Device Settings.</li>
+      <li>To use your own name for a value, type it in <b>Display Label (override)</b>; see <a href="#labels">Changing a value's label</a>.</li>
     </ul>
     <h3>What's on your network</h3>
     <p>When you choose a field for a screen, the list shows what your display has heard on the network:</p>

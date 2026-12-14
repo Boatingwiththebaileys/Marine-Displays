@@ -424,6 +424,10 @@ static void fetch_metadata_for_path(int index, const String &path) {
                 if (meta.containsKey("description")) {
                     description = meta["description"];
                 }
+                // Signal K's displayName is the name meant for gauges; use it
+                // when set, otherwise fall back to the path's description
+                const char* display_name = meta["displayName"] | "";
+                if (display_name[0]) description = display_name;
                 
                 if (unit || description) {
                     set_sensor_metadata(index, unit, description);
@@ -486,7 +490,9 @@ void fetch_all_metadata() {
                 if (!err && doc.containsKey("meta")) {
                     JsonObject meta = doc["meta"].as<JsonObject>();
                     String unit = meta.containsKey("units") ? String(meta["units"].as<const char*>()) : String("");
-                    String description = meta.containsKey("description") ? String(meta["description"].as<const char*>()) : String("");
+                    // displayName when set, otherwise the path's description
+                    String description = meta["displayName"] | "";
+                    if (description.length() == 0) description = meta["description"] | "";
                     
                     if (sensor_mutex != NULL && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
                         if (unit.length() > 0) extended_sensor_units[path] = unit;

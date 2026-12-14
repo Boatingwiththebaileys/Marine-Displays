@@ -296,8 +296,11 @@ static void wsEvent(WStype_t type, uint8_t * payload, size_t length) {
                             if (m.containsKey("units")) {
                                 extended_sensor_units[String(mpath)] = String(m["units"].as<const char*>());
                             }
-                            if (m.containsKey("description")) {
-                                extended_sensor_descriptions[String(mpath)] = String(m["description"].as<const char*>());
+                            // displayName when set, otherwise the path's description
+                            const char* mname = m["displayName"] | "";
+                            if (!mname[0]) mname = m["description"] | "";
+                            if (mname[0]) {
+                                extended_sensor_descriptions[String(mpath)] = String(mname);
                             }
                             xSemaphoreGive(sensor_mutex);
                         }

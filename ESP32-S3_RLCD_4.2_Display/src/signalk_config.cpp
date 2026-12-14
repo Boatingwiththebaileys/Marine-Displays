@@ -317,8 +317,11 @@ static void fetch_metadata_for_path(const String& path) {
             if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
                 if (meta.containsKey("units"))
                     sensor_units[path] = String(meta["units"].as<const char*>());
-                if (meta.containsKey("description"))
-                    sensor_descriptions[path] = String(meta["description"].as<const char*>());
+                // displayName when set, otherwise the path's description
+                const char* mname = meta["displayName"] | "";
+                if (!mname[0]) mname = meta["description"] | "";
+                if (mname[0])
+                    sensor_descriptions[path] = String(mname);
                 xSemaphoreGive(sensor_mutex);
             }
         }
