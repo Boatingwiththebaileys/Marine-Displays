@@ -97,6 +97,29 @@ static DataSlot slot_graph = {};         // Graph: current value + desc + unit
 static lv_obj_t* graph_y_min_lbl = NULL; // Graph: Y-axis min label
 static lv_obj_t* graph_y_max_lbl = NULL; // Graph: Y-axis max label
 
+// Y range from the lowest/highest points (gaps skipped), with a little room
+// above and below. Never below 0 when nothing is negative.
+static void graph_apply_range(int32_t lo, int32_t hi, uint8_t scale) {
+    if (!graph_chart) return;
+    if (scale == 0) scale = 1;
+    if (lo > hi) { lo = 0; hi = 0; }   // only gaps so far
+    float margin = (float)(hi - lo) * 0.1f;
+    if (margin < (float)scale) margin = (float)scale;   // at least 1 unit
+    int32_t y_min = (int32_t)floorf((float)lo - margin);
+    int32_t y_max = (int32_t)ceilf((float)hi + margin);
+    if (lo >= 0 && y_min < 0) y_min = 0;
+    lv_chart_set_range(graph_chart, LV_CHART_AXIS_PRIMARY_Y, y_min, y_max);
+    char b[16];
+    if (graph_y_min_lbl) {
+        if (scale == 10) snprintf(b, sizeof(b), "%.1f", y_min / 10.0f); else snprintf(b, sizeof(b), "%d", (int)y_min);
+        lv_label_set_text(graph_y_min_lbl, b);
+    }
+    if (graph_y_max_lbl) {
+        if (scale == 10) snprintf(b, sizeof(b), "%.1f", y_max / 10.0f); else snprintf(b, sizeof(b), "%d", (int)y_max);
+        lv_label_set_text(graph_y_max_lbl, b);
+    }
+}
+
 // ── PSRAM-backed persistent graph data ──────────────────────────────
 #define GRAPH_POINTS 60
 
@@ -104,10 +127,37 @@ typedef struct {
     int32_t  series1[GRAPH_POINTS];
     uint16_t write_index;
     uint16_t count;
+    uint8_t  scale;              // points are value x scale (10 keeps one decimal); 0 = not set yet
     unsigned long last_sample_time;
 } GraphDataBuffer;
 
 static GraphDataBuffer* graph_buffers[NUM_SCREENS] = {};
+
+static const char* const graph_range_names[] = {"30 s", "1 min", "5 min", "10 min", "30 min"};
+
+// Points are stored as whole numbers: x10 keeps one decimal (3.6 bar), but
+// RPM, percentages and angles are whole already and can be too big for x10.
+static uint8_t graph_scale_for_unit(const char* unit) {
+    if (!unit || !unit[0]) return 10;
+    if (strstr(unit, "RPM") || strstr(unit, "rpm") || strchr(unit, '%') || strstr(unit, "\xc2\xb0")) return 1;
+    return 10;
+}
+
+// The buffer's scale, fixed by its first real point
+static uint8_t graph_buffer_scale(GraphDataBuffer* b, const char* unit) {
+    uint8_t sc = graph_scale_for_unit(unit);
+    if (!b) return sc;
+    if (b->scale == 0) b->scale = sc;
+    return b->scale;
+}
+
+static int32_t graph_point(float v, uint8_t scale) {
+    if (isnan(v)) return (int32_t)LV_CHART_POINT_NONE;   // no data: a gap
+    float sv = v * (float)scale;
+    if (sv > 32000.0f) sv = 32000.0f;      // keep clear of the gap marker
+    if (sv < -32000.0f) sv = -32000.0f;
+    return (int32_t)lroundf(sv);
+}
 
 static const unsigned long graph_sample_intervals[] = {
     500,    // 30s
@@ -449,8 +499,8 @@ static void render_graph(lv_obj_t* scr, const RlcdScreenConfig& cfg) {
 
     // Chart (shifted right to leave room for Y-axis labels)
     graph_chart = lv_chart_create(scr);
-    lv_obj_set_size(graph_chart, 355, 240);
-    lv_obj_align(graph_chart, LV_ALIGN_BOTTOM_RIGHT, -4, -8);
+    lv_obj_set_size(graph_chart, 355, 222);   // room for the time underneath
+    lv_obj_align(graph_chart, LV_ALIGN_BOTTOM_RIGHT, -4, -24);
     lv_chart_set_type(graph_chart, cfg.graph_chart_type == RLCD_GRAPH_BAR ?
                       LV_CHART_TYPE_BAR : LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(graph_chart, GRAPH_POINTS);
@@ -467,47 +517,62 @@ static void render_graph(lv_obj_t* scr, const RlcdScreenConfig& cfg) {
     // Restore data from PSRAM buffer if available
     graph_ensure_buffer(current_screen);
     GraphDataBuffer* gbuf = graph_buffers[current_screen];
-    int32_t y_lo = 0, y_hi = 100;
+    int32_t y_lo = 0, y_hi = 0;
+    bool restored = false;
     if (gbuf && gbuf->count > 0) {
+        restored = true;
         int np = (gbuf->count < GRAPH_POINTS) ? gbuf->count : GRAPH_POINTS;
         int start = (gbuf->count < GRAPH_POINTS) ? 0 : gbuf->write_index;
         for (int i = 0; i < GRAPH_POINTS - np; i++)
             lv_chart_set_next_value(graph_chart, graph_ser1, LV_CHART_POINT_NONE);
-        y_lo = gbuf->series1[start % GRAPH_POINTS];
-        y_hi = y_lo;
+        y_lo = INT32_MAX;
+        y_hi = INT32_MIN;
         for (int i = 0; i < np; i++) {
             int idx = (start + i) % GRAPH_POINTS;
             int32_t v = gbuf->series1[idx];
             lv_chart_set_next_value(graph_chart, graph_ser1, (lv_coord_t)v);
+            if (v == (int32_t)LV_CHART_POINT_NONE) continue;   // gap
             if (v < y_lo) y_lo = v;
             if (v > y_hi) y_hi = v;
         }
-        float rng = (float)(y_hi - y_lo);
-        float margin = rng * 0.1f;
-        if (margin < 1.0f) margin = 1.0f;
-        y_lo = (int32_t)((float)y_lo - margin);
-        y_hi = (int32_t)((float)y_hi + margin);
-        lv_chart_set_range(graph_chart, LV_CHART_AXIS_PRIMARY_Y, y_lo, y_hi);
     } else {
         for (int i = 0; i < GRAPH_POINTS; i++)
             lv_chart_set_next_value(graph_chart, graph_ser1, LV_CHART_POINT_NONE);
     }
 
-    // Y-axis range labels (positioned at chart top/bottom edges)
-    char lb[16];
+    // Y-axis range labels (left of the chart's top and bottom edges)
     graph_y_min_lbl = lv_label_create(scr);
-    snprintf(lb, sizeof(lb), "%d", (int)y_lo);
-    lv_label_set_text(graph_y_min_lbl, lb);
+    lv_label_set_text(graph_y_min_lbl, "0");
     lv_obj_set_style_text_color(graph_y_min_lbl, lv_color_black(), 0);
     lv_obj_set_style_text_font(graph_y_min_lbl, &inter_16, 0);
-    lv_obj_align(graph_y_min_lbl, LV_ALIGN_BOTTOM_LEFT, 4, -10);
+    lv_obj_align_to(graph_y_min_lbl, graph_chart, LV_ALIGN_OUT_LEFT_BOTTOM, -2, 0);
+    lv_obj_set_x(graph_y_min_lbl, 2);   // screen edge; long values overlap the chart a little
 
     graph_y_max_lbl = lv_label_create(scr);
-    snprintf(lb, sizeof(lb), "%d", (int)y_hi);
-    lv_label_set_text(graph_y_max_lbl, lb);
+    lv_label_set_text(graph_y_max_lbl, "1");
     lv_obj_set_style_text_color(graph_y_max_lbl, lv_color_black(), 0);
     lv_obj_set_style_text_font(graph_y_max_lbl, &inter_16, 0);
-    lv_obj_align(graph_y_max_lbl, LV_ALIGN_TOP_LEFT, 4, 50);
+    lv_obj_align_to(graph_y_max_lbl, graph_chart, LV_ALIGN_OUT_LEFT_TOP, -2, 0);
+    lv_obj_set_x(graph_y_max_lbl, 2);
+
+    // Time along the bottom: how far back the left edge is, and "now" on the right
+    {
+        uint8_t tr = cfg.graph_time_range;
+        if (tr > 4) tr = 0;
+        char tb[16];
+        snprintf(tb, sizeof(tb), "-%s", graph_range_names[tr]);
+        lv_obj_t* t0 = lv_label_create(scr);
+        lv_label_set_text(t0, tb);
+        lv_obj_set_style_text_color(t0, lv_color_black(), 0);
+        lv_obj_set_style_text_font(t0, &inter_16, 0);
+        lv_obj_align_to(t0, graph_chart, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
+        lv_obj_t* t1 = lv_label_create(scr);
+        lv_label_set_text(t1, "now");
+        lv_obj_set_style_text_color(t1, lv_color_black(), 0);
+        lv_obj_set_style_text_font(t1, &inter_16, 0);
+        lv_obj_align_to(t1, graph_chart, LV_ALIGN_OUT_BOTTOM_RIGHT, 0, 2);
+    }
+    graph_apply_range(restored ? y_lo : 0, restored ? y_hi : 0, gbuf ? gbuf->scale : 1);
 }
 
 // ─── Compass helpers ────────────────────────────────────────────────────────
@@ -1175,12 +1240,8 @@ void update_screen_values() {
             if (cfg.graph_path_1[0]) {
                 graph_ensure_buffer(current_screen);
                 GraphDataBuffer* gbuf = graph_buffers[current_screen];
-                float v = get_sensor_value_by_path(cfg.graph_path_1);
-                if (!isnan(v)) {
-                    String si_unit = get_sensor_unit_by_path(cfg.graph_path_1);
-                    String disp_unit;
-                    float cv = convert_unit(v, si_unit, String(cfg.graph_path_1), disp_unit);
-
+                float v = get_sensor_value_by_path(cfg.graph_path_1);   // NAN = no data
+                {
                     // Time-gated sampling into PSRAM buffer + LVGL chart
                     uint8_t tr = cfg.graph_time_range;
                     if (tr > 4) tr = 0;
@@ -1189,35 +1250,31 @@ void update_screen_values() {
                         (now - gbuf->last_sample_time) >= graph_sample_intervals[tr];
 
                     if (should_sample) {
+                        // No data leaves a gap in the line
+                        int32_t pv = (int32_t)LV_CHART_POINT_NONE;
+                        uint8_t sc = gbuf ? gbuf->scale : 1;
+                        if (!isnan(v)) {
+                            String si_unit = get_sensor_unit_by_path(cfg.graph_path_1);
+                            String disp_unit;
+                            float cv = convert_unit(v, si_unit, String(cfg.graph_path_1), disp_unit);
+                            sc = graph_buffer_scale(gbuf, disp_unit.c_str());
+                            pv = graph_point(cv, sc);
+                        }
                         if (gbuf) { gbuf->last_sample_time = now; }
-                        graph_buffer_push(current_screen, (int32_t)cv);
+                        graph_buffer_push(current_screen, pv);
 
                         if (graph_chart && graph_ser1) {
-                            lv_chart_set_next_value(graph_chart, graph_ser1, (lv_coord_t)cv);
+                            lv_chart_set_next_value(graph_chart, graph_ser1, (lv_coord_t)pv);
 
                             uint16_t pc = lv_chart_get_point_count(graph_chart);
                             lv_coord_t* ya = lv_chart_get_y_array(graph_chart, graph_ser1);
-                            lv_coord_t ymin = (lv_coord_t)cv, ymax = (lv_coord_t)cv;
+                            int32_t ymin = INT32_MAX, ymax = INT32_MIN;
                             for (uint16_t i = 0; i < pc; i++) {
                                 if (ya[i] == LV_CHART_POINT_NONE) continue;
                                 if (ya[i] < ymin) ymin = ya[i];
                                 if (ya[i] > ymax) ymax = ya[i];
                             }
-                            float rng = (float)(ymax - ymin);
-                            float margin = rng * 0.1f;
-                            if (margin < 1.0f) margin = 1.0f;
-                            int32_t adj_min = (int32_t)((float)ymin - margin);
-                            int32_t adj_max = (int32_t)((float)ymax + margin);
-                            lv_chart_set_range(graph_chart, LV_CHART_AXIS_PRIMARY_Y, adj_min, adj_max);
-
-                            if (graph_y_min_lbl) {
-                                char lb[16]; snprintf(lb, sizeof(lb), "%d", (int)adj_min);
-                                lv_label_set_text(graph_y_min_lbl, lb);
-                            }
-                            if (graph_y_max_lbl) {
-                                char lb[16]; snprintf(lb, sizeof(lb), "%d", (int)adj_max);
-                                lv_label_set_text(graph_y_max_lbl, lb);
-                            }
+                            graph_apply_range(ymin, ymax, sc);
                             lv_chart_refresh(graph_chart);
                         }
                     }
@@ -1250,8 +1307,8 @@ void update_screen_values() {
                     snprintf(buf, sizeof(buf), "---\xC2\xB0");
                 lv_label_set_text(val_compass_hdg, buf);
             }
-            if (val_compass_card && valid) {
-                lv_label_set_text(val_compass_card, cardinal_for(deg));
+            if (val_compass_card) {
+                lv_label_set_text(val_compass_card, valid ? cardinal_for(deg) : "");
             }
             if (valid) {
                 update_compass_tape(deg);
@@ -1269,17 +1326,22 @@ void update_screen_values() {
             break;
         }
         case DISPLAY_TYPE_POSITION: {
+            // No position or time for the No data after time: show dashes
+            bool pos_ok = !no_data_since(g_nav_pos_ms);
             if (val_pos_lat.row) {
-                format_lat(buf, sizeof(buf), g_nav_latitude, cfg.pos_format);
+                format_lat(buf, sizeof(buf), pos_ok ? g_nav_latitude : NAN, cfg.pos_format);
                 fixed_text_set(val_pos_lat, buf);
             }
             if (val_pos_lon.row) {
-                format_lon(buf, sizeof(buf), g_nav_longitude, cfg.pos_format);
+                format_lon(buf, sizeof(buf), pos_ok ? g_nav_longitude : NAN, cfg.pos_format);
                 fixed_text_set(val_pos_lon, buf);
             }
             int y, mo, d, h, mi, s;
             char zone[12];
-            if (g_sk_datetime[0] && strlen(g_sk_datetime) >= 19 &&
+            if (no_data_since(g_sk_datetime_ms)) {
+                if (val_pos_time.row) fixed_text_set(val_pos_time, "--:--:--");
+                if (val_pos_date) lv_label_set_text(val_pos_date, "----/--/--");
+            } else if (g_sk_datetime[0] && strlen(g_sk_datetime) >= 19 &&
                 local_time_from_utc(g_sk_datetime, y, mo, d, h, mi, s, zone, sizeof(zone))) {
                 // Shown in the Device page time zone
                 if (val_pos_time.row) {
@@ -1303,9 +1365,23 @@ void update_screen_values() {
                     int32_t iv = (int32_t)cv;
 
                     if (cfg.gauge_style == RLCD_GAUGE_RADIAL && gauge_meter && gauge_needle) {
+                        if (gauge_needle->opa != LV_OPA_COVER) {
+                            gauge_needle->opa = LV_OPA_COVER;
+                            lv_obj_invalidate(gauge_meter);
+                        }
                         lv_meter_set_indicator_value(gauge_meter, gauge_needle, iv);
                     } else if (gauge_bar) {
                         lv_bar_set_value(gauge_bar, iv, LV_ANIM_OFF);
+                    }
+                } else {
+                    // No data: hide the needle / empty the bar until it returns
+                    if (cfg.gauge_style == RLCD_GAUGE_RADIAL && gauge_meter && gauge_needle) {
+                        if (gauge_needle->opa != LV_OPA_TRANSP) {
+                            gauge_needle->opa = LV_OPA_TRANSP;
+                            lv_obj_invalidate(gauge_meter);
+                        }
+                    } else if (gauge_bar) {
+                        lv_bar_set_value(gauge_bar, lv_bar_get_min_value(gauge_bar), LV_ANIM_OFF);
                     }
                 }
                 if (gauge_val_lbl) {
@@ -1341,12 +1417,15 @@ void update_screen_values() {
         if (gbuf->last_sample_time != 0 &&
             (now - gbuf->last_sample_time) < graph_sample_intervals[tr]) continue;
         float gv = get_sensor_value_by_path(gcfg.graph_path_1);
-        if (isnan(gv)) continue;
-        String si = get_sensor_unit_by_path(gcfg.graph_path_1);
-        String du;
-        float gcv = convert_unit(gv, si, String(gcfg.graph_path_1), du);
+        int32_t gp = (int32_t)LV_CHART_POINT_NONE;   // no data: a gap
+        if (!isnan(gv)) {
+            String si = get_sensor_unit_by_path(gcfg.graph_path_1);
+            String du;
+            float gcv = convert_unit(gv, si, String(gcfg.graph_path_1), du);
+            gp = graph_point(gcv, graph_buffer_scale(gbuf, du.c_str()));
+        }
         gbuf->last_sample_time = now;
-        graph_buffer_push(s, (int32_t)gcv);
+        graph_buffer_push(s, gp);
     }
 
     // ── Alert checks (buzzer + flash) ────────────────────────────────

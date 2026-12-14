@@ -106,6 +106,7 @@ void save_preferences() {
     preferences.putUChar("buzzer_mode", buzzer_mode);
     preferences.putUChar("alert_vol", alert_volume);
     preferences.putUShort("buzzer_cd", buzzer_cooldown_sec);
+    preferences.putUShort("data_timeout", data_timeout_sec);
     preferences.putUShort("auto_scroll", auto_scroll_sec);
     preferences.end();
     Serial.println("[NVS] Preferences saved");
@@ -141,6 +142,7 @@ void load_preferences() {
         tz_offset_min = preferences.getShort("tz_offset", 0);
         if (tz_offset_min < TZ_OFFSET_MIN_MIN || tz_offset_min > TZ_OFFSET_MIN_MAX || tz_offset_min % 15) tz_offset_min = 0;
         tz_bst = preferences.getBool("tz_bst", false);
+        data_timeout_sec = preferences.getUShort("data_timeout", DATA_TIMEOUT_DEFAULT_SEC);
         buzzer_mode = preferences.getUChar("buzzer_mode", 1);
         alert_volume   = preferences.getUChar("alert_vol", 80);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cd", 60);
@@ -448,6 +450,16 @@ static void handle_device_page() {
     }
     html += "</select></div>";
 
+    // How long a reading can be missing before values show --- and needles hide
+    {
+        static const uint16_t opts[] = {10, 30, 60, 120, 300, 600, 0};
+        static const char* const names[] = {"10 s", "30 s", "1 min", "2 min", "5 min", "10 min", "Never"};
+        html += "<div class='form-row'><label>No data after:</label><select name='data_timeout'>";
+        for (int i = 0; i < 7; i++)
+            html += "<option value='" + String(opts[i]) + "'" + String(data_timeout_sec == opts[i] ? " selected" : "") + ">" + names[i] + "</option>";
+        html += "</select> <small style='color:#666'>Values show --- and gauge needles hide when a reading hasn't arrived for this long. "
+                "Pick a longer time if some of your data only updates now and then.</small></div>";
+    }
     // Auto-scroll
     html += "<div class='form-row'><label>Auto-scroll:</label><select name='auto_scroll'>";
     html += "<option value='0'"  + String(auto_scroll_sec==0 ?" selected":"") + ">Off</option>";
@@ -497,6 +509,12 @@ static void handle_save_device() {
         tz_offset_min = (int16_t)tz;
     }
     tz_bst = config_server.hasArg("tz_bst");
+    // "No data after" (seconds, 0 = never); only the listed choices
+    if (config_server.hasArg("data_timeout")) {
+        int dt = config_server.arg("data_timeout").toInt();
+        if (dt != 0 && dt != 10 && dt != 30 && dt != 60 && dt != 120 && dt != 300 && dt != 600) dt = DATA_TIMEOUT_DEFAULT_SEC;
+        data_timeout_sec = (uint16_t)dt;
+    }
     buzzer_mode = (uint8_t)config_server.arg("buzzer_mode").toInt();
     if (buzzer_mode > 2) buzzer_mode = 0;
     alert_volume = (uint8_t)config_server.arg("alert_vol").toInt();

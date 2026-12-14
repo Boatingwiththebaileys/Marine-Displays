@@ -70,9 +70,12 @@ SemaphoreHandle_t sensor_mutex = NULL;
 volatile float g_nav_latitude  = NAN;
 volatile float g_nav_longitude = NAN;
 char g_sk_datetime[32]         = {0};
+volatile uint32_t g_nav_pos_ms     = 0;
+volatile uint32_t g_sk_datetime_ms = 0;
 
 // Path-keyed value and metadata storage (all in PSRAM)
 static PsramMap<String, float>  sensor_values;
+static PsramMap<String, uint32_t> sensor_rx_ms;   // millis() when each path last arrived
 static PsramMap<String, String> sensor_units;
 static PsramMap<String, String> sensor_descriptions;
 
@@ -259,12 +262,22 @@ static std::vector<String> get_active_screen_paths(int screen_0based) {
 
 // ─── Value access (thread-safe) ─────────────────────────────────────────────
 
+uint16_t data_timeout_sec = DATA_TIMEOUT_DEFAULT_SEC;
+
+bool no_data_since(uint32_t last_ms) {
+    if (last_ms == 0) return true;
+    return data_timeout_sec != 0 && (millis() - last_ms) > (uint32_t)data_timeout_sec * 1000UL;
+}
+
 float get_sensor_value_by_path(const String& path) {
     if (path.length() == 0) return NAN;
     if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
         auto it = sensor_values.find(path);
         float val = (it != sensor_values.end()) ? it->second : NAN;
+        auto rt = sensor_rx_ms.find(path);
+        uint32_t rx = (rt != sensor_rx_ms.end()) ? rt->second : 0;
         xSemaphoreGive(sensor_mutex);
+        if (no_data_since(rx)) return NAN;
         return val;
     }
     return NAN;
@@ -394,7 +407,7 @@ static void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
                 if (strcmp(path, "navigation.position") == 0) {
                     if (val["value"].is<JsonObject>()) {
                         JsonObject pos = val["value"].as<JsonObject>();
-                        if (pos.containsKey("latitude"))  g_nav_latitude  = pos["latitude"].as<float>();
+                        if (pos.containsKey("latitude"))  { g_nav_latitude  = pos["latitude"].as<float>(); g_nav_pos_ms = millis(); }
                         if (pos.containsKey("longitude")) g_nav_longitude = pos["longitude"].as<float>();
                     }
                     continue;
@@ -402,7 +415,7 @@ static void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
                 // navigation.datetime → ISO-8601 string
                 if (strcmp(path, "navigation.datetime") == 0) {
                     const char* dt = val["value"].as<const char*>();
-                    if (dt) { strncpy(g_sk_datetime, dt, 31); g_sk_datetime[31] = '\0'; }
+                    if (dt) { strncpy(g_sk_datetime, dt, 31); g_sk_datetime[31] = '\0'; g_sk_datetime_ms = millis(); }
                     continue;
                 }
 
@@ -410,6 +423,7 @@ static void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
                 float value = val["value"].as<float>();
                 if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
                     sensor_values[String(path)] = value;
+                    sensor_rx_ms[String(path)] = millis();
                     xSemaphoreGive(sensor_mutex);
                 }
             }

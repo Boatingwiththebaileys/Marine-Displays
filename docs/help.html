@@ -184,7 +184,7 @@
       <tr><td>Single Value</td><td>One big value with low/high alarms</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Dual Value / Quad Value</td><td>Two or four values on one screen</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td></td><td></td></tr>
-      <tr><td>Graph</td><td>Line or bar chart over 1–30 minutes, with an optional second value</td><td>✓</td><td></td><td>✓</td></tr>
+      <tr><td>Graph</td><td>Line or bar chart of the last 10 seconds to 30 minutes (30 seconds to 30 minutes on the RLCD), with the time span shown under the chart. The 4" Square can add a second value</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Compass</td><td>Heading, with extra data fields</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Position</td><td>Latitude/longitude and time</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>AIS</td><td>AIS radar of up to 50 nearby vessels, keeping the nearest. Tap <b>+</b> (bottom right) to zoom in and <b>−</b> to zoom out; the new range is saved when you leave the screen and shows on the configuration page</td><td>✓</td><td></td><td></td></tr>
@@ -328,7 +328,7 @@
       <li><b>Brightness</b>: turn it down at night to protect night vision.</li>
       <li><b>Screen sleep</b> (Square): always on, or off after 1–30 minutes.</li>
       <li><b>Auto-scroll</b>: off, or move to the next screen every 5–60 seconds.</li>
-      <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual, Quad and Gauge + Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
+      <li><b>No data after</b> (web page only): how long a reading can be missing before the display stops showing it. Values show <b>--</b>, gauge needles disappear (the 4.2" RLCD's bar gauge empties), Graph lines leave a gap, the Position screen shows dashes for latitude and longitude, the Compass heading shows <b>---°</b>, and the AIS screen stops drawing targets once your own position is lost. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then. On the 4" Square the time on the Position screen keeps running from the display's own clock; on the 4.2" RLCD it shows dashes too, as the time comes from Signal K.</li>
       <li><b>Time zone</b>: the time on the Position screen and in Time and Date fields is shown at this offset from UTC (UTC by default).</li>
       <li><b>BST</b>: tick it to add an hour for summer time, from the last Sunday in March to the last Sunday in October. The change happens by itself. With the time zone at UTC, the time is labelled <b>GMT</b> in winter and <b>BST</b> in summer.</li>
       <li><b>Units</b>: how Single, Dual and Quad Value displays show values. These match Signal K's unit presets; engine pressures (oil, transmission, boost) and the barometer use different units:</li>

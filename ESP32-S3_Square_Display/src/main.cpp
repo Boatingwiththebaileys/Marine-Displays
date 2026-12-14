@@ -731,8 +731,8 @@ static void update_graph_display_for_screen(int screen_num) {
             return false;
         }
         
-        // Get data directly by path
-        value = get_sensor_value_by_path(path);
+        // Live value: NAN when nothing has arrived for the No data after time
+        value = get_live_value_by_path(path);
         unit = get_sensor_unit_by_path(path);
         description = get_sensor_description_by_path(path);
         
@@ -747,7 +747,7 @@ static void update_graph_display_for_screen(int screen_num) {
     };
     
     // Get graph data for first series
-    float graph_value = 0.0f;
+    float graph_value = NAN;
     String graph_unit = "";
     String graph_description = "";
     get_path_data(graph_path, graph_value, graph_unit, graph_description);
@@ -762,8 +762,9 @@ static void update_graph_display_for_screen(int screen_num) {
     }
     
     // Update graph display (adds new data point)
+    // NAN leaves a gap in the line
     graph_display_update(screen_idx, 
-                        isnan(graph_value) ? 0.0f : graph_value, 
+                        graph_value, 
                         graph_unit.c_str(), 
                         graph_description.c_str(),
                         graph_value_2,  // Pass NAN if not configured
@@ -800,23 +801,28 @@ extern "C" void update_needles_for_screen(int screen_num) {
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_POSITION) {
         // Position display mode - show lat/lon and UTC time from SignalK
+        // No position for the No data after time: show dashes
+        bool pos_ok = !no_data_since(g_nav_pos_ms);
         position_display_update(screen_idx,
-            (float)g_nav_latitude, (float)g_nav_longitude, g_nav_datetime);
+            pos_ok ? (float)g_nav_latitude : NAN,
+            pos_ok ? (float)g_nav_longitude : NAN, g_nav_datetime);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_COMPASS) {
         // Compass display — path holds navigation.headingMagnetic or headingTrue (radians)
         String hdg_path = String(screen_configs[screen_idx].number_path);
         if (hdg_path.length() == 0) hdg_path = "navigation.headingMagnetic";
-        float hdg_rad = get_sensor_value_by_path(hdg_path);
+        float hdg_rad = get_live_value_by_path(hdg_path);
         if (!isnan(hdg_rad)) {
             float hdg_deg = convert_angle_rad(hdg_rad);
             bool is_true = (hdg_path.indexOf("True") >= 0 || hdg_path.indexOf("true") >= 0);
             compass_display_update(screen_idx, hdg_deg, is_true ? 1 : 0);
+        } else {
+            compass_display_no_heading(screen_idx);
         }
         // BL / BR extra data fields
         auto compass_get_field = [](const String& path, float& val, String& unit, String& desc) {
             if (path.length() == 0) { val = NAN; unit = ""; desc = ""; return; }
-            val  = get_sensor_value_by_path(path);
+            val  = get_live_value_by_path(path);
             unit = get_sensor_unit_by_path(path);
             desc = get_sensor_description_by_path(path);
             val = convert_unit(val, unit, path, unit);
@@ -868,11 +874,14 @@ extern "C" void update_needles_for_screen(int screen_num) {
         // AIS radar display — targets arrive over the Signal K connection
         // (see enqueue_ais_subscription in signalk_config.cpp)
         // Own-boat nav data: COG/SOG from Signal K (radians/m→s → degrees/knots)
-        float own_cog_rad = get_sensor_value_by_path("navigation.courseOverGroundTrue");
-        float own_sog_ms  = get_sensor_value_by_path("navigation.speedOverGround");
+        // (NAN when nothing has arrived for the No data after time)
+        float own_cog_rad = get_live_value_by_path("navigation.courseOverGroundTrue");
+        float own_sog_ms  = get_live_value_by_path("navigation.speedOverGround");
         float own_cog = isnan(own_cog_rad) ? NAN : convert_angle_rad(own_cog_rad);
         float own_sog = isnan(own_sog_ms)  ? NAN : convert_speed(own_sog_ms);
-        ais_display_update(screen_idx, (float)g_nav_latitude, (float)g_nav_longitude,
+        bool pos_ok = !no_data_since(g_nav_pos_ms);
+        ais_display_update(screen_idx, pos_ok ? (float)g_nav_latitude : NAN,
+                           pos_ok ? (float)g_nav_longitude : NAN,
                            own_cog, own_sog);
         return;
     } else if (screen_configs[screen_idx].display_type == DISPLAY_TYPE_ANCHOR) {

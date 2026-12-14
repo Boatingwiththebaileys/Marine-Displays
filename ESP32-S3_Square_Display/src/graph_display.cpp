@@ -15,17 +15,22 @@ static lv_obj_t* description_labels_2[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NU
 static lv_obj_t* bg_panels[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};
 static lv_obj_t* y_min_labels[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};
 static lv_obj_t* y_max_labels[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};
+static lv_obj_t* time_start_labels[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};  // "-5 min" under the chart
+static lv_obj_t* time_now_labels[NUM_SCREENS] = {NULL, NULL, NULL, NULL, NULL};    // "now" under the chart
 
 // Time-based sampling
+// Every new point shifts the line, so the whole chart redraws: keep it to
+// at most 4 points a second.
 static unsigned long sample_intervals[6] = {
-    100,    // 10s: sample every 100ms (100 points)
-    100,    // 30s: sample every 100ms (300 points)
-    200,    // 1m: sample every 200ms (300 points)
+    250,    // 10s: sample every 250ms (40 points)
+    250,    // 30s: sample every 250ms (120 points)
+    500,    // 1m: sample every 500ms (120 points)
     1000,   // 5m: sample every 1s (300 points)
     2000,   // 10m: sample every 2s (300 points)
     6000    // 30m: sample every 6s (300 points)
 };
-static int point_counts[6] = {100, 300, 300, 300, 300, 300};
+static int point_counts[6] = {40, 120, 120, 300, 300, 300};
+static const char* const range_names[6] = {"10 s", "30 s", "1 min", "5 min", "10 min", "30 min"};
 
 // ── PSRAM-backed persistent graph data ──────────────────────────────
 #define MAX_GRAPH_POINTS 300
@@ -37,6 +42,7 @@ typedef struct {
     uint16_t count;              // total points written (capped at capacity)
     uint16_t point_capacity;     // matches point_counts[time_range]
     bool     has_series2;
+    uint8_t  scale;              // points are value x scale (10 keeps one decimal); 0 = not set yet
     unsigned long last_sample_time;
 } GraphDataBuffer;
 
@@ -54,6 +60,7 @@ void graph_data_ensure_buffer(int screen_num) {
         if (buf->point_capacity != capacity) {
             buf->write_index = 0;
             buf->count = 0;
+            buf->scale = 0;
             buf->point_capacity = capacity;
             buf->last_sample_time = 0;
         }
@@ -77,6 +84,9 @@ void graph_data_free(int screen_num) {
         graph_buffers[screen_num] = NULL;
     }
 }
+
+// A point with no data (see data_timeout_sec): LVGL leaves a gap in the line
+#define GRAPH_GAP ((int32_t)LV_CHART_POINT_NONE)
 
 // Store a data point into the PSRAM ring buffer (called regardless of chart visibility)
 static void graph_buffer_push(int screen_num, int32_t v1, int32_t v2, bool has_s2) {
@@ -111,6 +121,48 @@ static lv_obj_t* get_screen_obj(int screen_num) {
         case 4: return ui_Screen5;
         default: return NULL;
     }
+}
+
+// Points are stored as whole numbers: x10 keeps one decimal (3.6 bar), but
+// RPM, percentages and angles are whole already and can be too big for x10.
+static uint8_t graph_scale_for_unit(const char* unit) {
+    if (!unit || !unit[0]) return 10;
+    if (strstr(unit, "RPM") || strstr(unit, "rpm") || strchr(unit, '%') || strstr(unit, "\xc2\xb0")) return 1;
+    return 10;
+}
+
+static int32_t graph_point(float v, uint8_t scale) {
+    if (isnan(v)) return GRAPH_GAP;
+    float sv = v * (float)scale;
+    if (sv > 32000.0f) sv = 32000.0f;      // keep clear of the gap marker
+    if (sv < -32000.0f) sv = -32000.0f;
+    return (int32_t)lroundf(sv);
+}
+
+static void set_text_if_changed(lv_obj_t* lbl, const char* txt) {
+    if (!lbl || !txt) return;
+    const char* cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, txt) == 0) return;   // unchanged: don't redraw it
+    lv_label_set_text(lbl, txt);
+}
+
+// Y range from the lowest/highest points (gaps already skipped), with a
+// little room above and below. Never below 0 when nothing is negative.
+static void graph_apply_range(int n, int32_t lo, int32_t hi, uint8_t scale) {
+    if (!graph_charts[n]) return;
+    if (scale == 0) scale = 1;
+    if (lo > hi) { lo = 0; hi = 0; }   // only gaps so far
+    float margin = (float)(hi - lo) * 0.1f;
+    if (margin < (float)scale) margin = (float)scale;   // at least 1 unit
+    int32_t y_min = (int32_t)floorf((float)lo - margin);
+    int32_t y_max = (int32_t)ceilf((float)hi + margin);
+    if (lo >= 0 && y_min < 0) y_min = 0;
+    lv_chart_set_range(graph_charts[n], LV_CHART_AXIS_PRIMARY_Y, y_min, y_max);
+    char b[16];
+    if (scale == 10) snprintf(b, sizeof(b), "%.1f", y_min / 10.0f); else snprintf(b, sizeof(b), "%d", (int)y_min);
+    set_text_if_changed(y_min_labels[n], b);
+    if (scale == 10) snprintf(b, sizeof(b), "%.1f", y_max / 10.0f); else snprintf(b, sizeof(b), "%d", (int)y_max);
+    set_text_if_changed(y_max_labels[n], b);
 }
 
 void graph_display_create(int screen_num) {
@@ -186,8 +238,8 @@ void graph_display_create(int screen_num) {
     // screen's swipe layer underneath. The chart doesn't use touch, so let
     // presses pass through to allow swiping between screens.
     lv_obj_clear_flag(graph_charts[screen_num], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(graph_charts[screen_num], 440, 360);  // Slightly smaller to make room for labels
-    lv_obj_align(graph_charts[screen_num], LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_size(graph_charts[screen_num], 440, 340);  // Room for labels above and the time below
+    lv_obj_align(graph_charts[screen_num], LV_ALIGN_CENTER, 0, 0);
     
     // Configure chart type based on configuration
     lv_chart_type_t chart_type = LV_CHART_TYPE_LINE;  // Default
@@ -245,53 +297,57 @@ void graph_display_create(int screen_num) {
         lv_obj_set_style_line_width(graph_charts[screen_num], 0, LV_PART_ITEMS); // No connecting lines
     }
     
-    // Restore data from PSRAM buffer if available, otherwise initialize to 0
+    // Restore data from PSRAM buffer if available, otherwise start empty
     GraphDataBuffer* buf = graph_buffers[screen_num];
+    int32_t restored_lo = 0, restored_hi = 0;
+    bool restored = false;
     if (buf && buf->count > 0) {
         // Replay buffered data in chronological order
         int num_points = (buf->count < buf->point_capacity) ? buf->count : buf->point_capacity;
         int start = (buf->count < buf->point_capacity) ? 0 : buf->write_index;
         
-        // Fill leading zeros if buffer has fewer points than chart capacity
+        // Leave the start of the line empty if the buffer has fewer points than the chart
         for (int i = 0; i < points - num_points; i++) {
-            lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], 0);
+            lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], GRAPH_GAP);
             if (has_series_2 && graph_series_2[screen_num]) {
-                lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], 0);
+                lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], GRAPH_GAP);
             }
         }
         
-        // Replay actual data points
-        int32_t actual_min = buf->series1[start % buf->point_capacity];
-        int32_t actual_max = actual_min;
+        // Replay actual data points (gaps are skipped for the range)
+        int32_t actual_min = INT32_MAX;
+        int32_t actual_max = INT32_MIN;
         for (int i = 0; i < num_points; i++) {
             int idx = (start + i) % buf->point_capacity;
             int32_t v1 = buf->series1[idx];
             lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], v1);
-            if (v1 < actual_min) actual_min = v1;
-            if (v1 > actual_max) actual_max = v1;
+            if (v1 != GRAPH_GAP) {
+                if (v1 < actual_min) actual_min = v1;
+                if (v1 > actual_max) actual_max = v1;
+            }
             if (has_series_2 && graph_series_2[screen_num]) {
                 int32_t v2 = buf->series2[idx];
                 lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], v2);
-                if (v2 < actual_min) actual_min = v2;
-                if (v2 > actual_max) actual_max = v2;
+                if (v2 != GRAPH_GAP) {
+                    if (v2 < actual_min) actual_min = v2;
+                    if (v2 > actual_max) actual_max = v2;
+                }
             }
         }
+        if (actual_min > actual_max) { actual_min = 0; actual_max = 0; }   // only gaps so far
         
-        // Set Y-axis range from restored data
-        float range = (float)(actual_max - actual_min);
-        float margin = range * 0.1f;
-        if (margin < 1.0f) margin = 1.0f;
-        int32_t y_min = (int32_t)((float)actual_min - margin);
-        int32_t y_max = (int32_t)((float)actual_max + margin);
-        lv_chart_set_range(graph_charts[screen_num], LV_CHART_AXIS_PRIMARY_Y, y_min, y_max);
+        // Y-axis range from restored data (labels are created below)
+        restored_lo = actual_min;
+        restored_hi = actual_max;
+        restored = true;
         
         Serial.printf("[GRAPH] Restored %d points from PSRAM for screen %d\n", num_points, screen_num);
     } else {
-        // No buffered data — initialize all points to 0
+        // No buffered data — start with an empty line
         for (int i = 0; i < points; i++) {
-            lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], 0);
+            lv_chart_set_next_value(graph_charts[screen_num], graph_series[screen_num], GRAPH_GAP);
             if (has_series_2) {
-                lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], 0);
+                lv_chart_set_next_value(graph_charts[screen_num], graph_series_2[screen_num], GRAPH_GAP);
             }
         }
     }
@@ -301,13 +357,31 @@ void graph_display_create(int screen_num) {
     lv_label_set_text(y_min_labels[screen_num], "0");
     lv_obj_set_style_text_font(y_min_labels[screen_num], &inter_16, 0);
     lv_obj_set_style_text_color(y_min_labels[screen_num], font_color, 0);
-    lv_obj_align(y_min_labels[screen_num], LV_ALIGN_LEFT_MID, 5, 160);  // Bottom left of chart
+    lv_obj_align_to(y_min_labels[screen_num], graph_charts[screen_num], LV_ALIGN_BOTTOM_LEFT, 2, -2);
     
     y_max_labels[screen_num] = lv_label_create(screen);
     lv_label_set_text(y_max_labels[screen_num], "100");
     lv_obj_set_style_text_font(y_max_labels[screen_num], &inter_16, 0);
     lv_obj_set_style_text_color(y_max_labels[screen_num], font_color, 0);
-    lv_obj_align(y_max_labels[screen_num], LV_ALIGN_LEFT_MID, 5, -160);  // Top left of chart
+    lv_obj_align_to(y_max_labels[screen_num], graph_charts[screen_num], LV_ALIGN_TOP_LEFT, 2, 2);
+
+    // Time along the bottom: how far back the left edge is, and "now" on the right
+    {
+        char tb[16];
+        snprintf(tb, sizeof(tb), "-%s", range_names[time_range]);
+        time_start_labels[screen_num] = lv_label_create(screen);
+        lv_label_set_text(time_start_labels[screen_num], tb);
+        lv_obj_set_style_text_font(time_start_labels[screen_num], &inter_16, 0);
+        lv_obj_set_style_text_color(time_start_labels[screen_num], font_color, 0);
+        lv_obj_align_to(time_start_labels[screen_num], graph_charts[screen_num], LV_ALIGN_OUT_BOTTOM_LEFT, 2, 2);
+
+        time_now_labels[screen_num] = lv_label_create(screen);
+        lv_label_set_text(time_now_labels[screen_num], "now");
+        lv_obj_set_style_text_font(time_now_labels[screen_num], &inter_16, 0);
+        lv_obj_set_style_text_color(time_now_labels[screen_num], font_color, 0);
+        lv_obj_align_to(time_now_labels[screen_num], graph_charts[screen_num], LV_ALIGN_OUT_BOTTOM_RIGHT, -2, 2);
+    }
+    if (restored) graph_apply_range(screen_num, restored_lo, restored_hi, buf ? buf->scale : 1);
     
     // Create second series labels at bottom if configured
     if (has_series_2) {
@@ -340,7 +414,8 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
     graph_data_ensure_buffer(screen_num);
     GraphDataBuffer* pbuf = graph_buffers[screen_num];
     
-    bool has_series_2 = (!isnan(value2));
+    // Series 2 is set up when it has a path; NAN means no data (a gap)
+    bool has_series_2 = (strlen(screen_configs[screen_num].graph_path_2) > 0);
     bool chart_visible = (graph_charts[screen_num] != NULL && graph_series[screen_num] != NULL);
     
     // Check if enough time has passed based on selected time range
@@ -357,8 +432,14 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
     if (last_time == 0 || (now - last_time) >= interval) {
         if (pbuf) pbuf->last_sample_time = now;
         
-        int32_t scaled_value = (int32_t)value;
-        int32_t scaled_value2 = has_series_2 ? (int32_t)value2 : 0;
+        // The scale is fixed by the first real point, from its unit
+        uint8_t scale = graph_scale_for_unit(unit);
+        if (pbuf) {
+            if (pbuf->scale == 0 && !isnan(value)) pbuf->scale = scale;
+            scale = pbuf->scale ? pbuf->scale : scale;
+        }
+        int32_t scaled_value = graph_point(value, scale);
+        int32_t scaled_value2 = !has_series_2 ? 0 : graph_point(value2, scale);
         
         // Always store to PSRAM ring buffer
         graph_buffer_push(screen_num, scaled_value, scaled_value2, has_series_2);
@@ -367,24 +448,20 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
         if (chart_visible) {
             bool chart_has_s2 = (graph_series_2[screen_num] != NULL && has_series_2);
             
-            // Update description label
-            if (description_labels[screen_num] && description) {
-                lv_label_set_text(description_labels[screen_num], description);
+            // Update description label (keep the last one while there's no data)
+            if (description && !isnan(value)) {
+                set_text_if_changed(description_labels[screen_num], description);
             }
             
             // Update unit label
-            if (unit_labels[screen_num] && unit) {
-                lv_label_set_text(unit_labels[screen_num], unit);
+            if (unit && !isnan(value)) {
+                set_text_if_changed(unit_labels[screen_num], unit);
             }
             
             // Update second series labels if present
-            if (chart_has_s2) {
-                if (description_labels_2[screen_num] && description2) {
-                    lv_label_set_text(description_labels_2[screen_num], description2);
-                }
-                if (unit_labels_2[screen_num] && unit2) {
-                    lv_label_set_text(unit_labels_2[screen_num], unit2);
-                }
+            if (chart_has_s2 && !isnan(value2)) {
+                set_text_if_changed(description_labels_2[screen_num], description2);
+                set_text_if_changed(unit_labels_2[screen_num], unit2);
             }
             
             // Add new values to chart
@@ -398,58 +475,23 @@ void graph_display_update(int screen_num, float value, const char* unit, const c
             uint16_t point_count = lv_chart_get_point_count(graph_charts[screen_num]);
             lv_coord_t* y_array = lv_chart_get_y_array(graph_charts[screen_num], graph_series[screen_num]);
             
-            lv_coord_t actual_min = y_array[0];
-            lv_coord_t actual_max = y_array[0];
-            
-            // Find min/max from first series
-            for (uint16_t i = 1; i < point_count; i++) {
+            // Find min/max over both series, skipping gaps
+            int32_t actual_min = INT32_MAX;
+            int32_t actual_max = INT32_MIN;
+            for (uint16_t i = 0; i < point_count; i++) {
+                if (y_array[i] == GRAPH_GAP) continue;
                 if (y_array[i] < actual_min) actual_min = y_array[i];
                 if (y_array[i] > actual_max) actual_max = y_array[i];
             }
-            
-            // Include second series if present
             if (chart_has_s2) {
                 lv_coord_t* y_array2 = lv_chart_get_y_array(graph_charts[screen_num], graph_series_2[screen_num]);
                 for (uint16_t i = 0; i < point_count; i++) {
+                    if (y_array2[i] == GRAPH_GAP) continue;
                     if (y_array2[i] < actual_min) actual_min = y_array2[i];
                     if (y_array2[i] > actual_max) actual_max = y_array2[i];
                 }
             }
-            
-            // Add 10% margin to range for better visualization.
-            // Ensure minimum 1-unit margin so the chart is never set to [N, N]
-            float range_f = (float)(actual_max - actual_min);
-            float margin = range_f * 0.1f;
-            if (margin < 1.0f) margin = 1.0f;
-            int32_t y_min = (int32_t)((float)actual_min - margin);
-            int32_t y_max = (int32_t)((float)actual_max + margin);
-
-            // Diagnostic: log every 5s so we can see what the chart is actually doing
-            static unsigned long last_chart_log[5] = {0,0,0,0,0};
-            unsigned long now_cl = millis();
-            if (now_cl - last_chart_log[screen_num] > 5000) {
-                last_chart_log[screen_num] = now_cl;
-                Serial.printf("[CHART] s=%d val1=%.2f(->%d) val2=%.2f(->%d) actual=[%d,%d] range=[%d,%d]\n",
-                    screen_num, value, (int)value,
-                    isnan(value2) ? 0.0f : value2, chart_has_s2 ? (int)value2 : -999,
-                    (int)actual_min, (int)actual_max, (int)y_min, (int)y_max);
-                Serial.flush();
-            }
-
-            // Update Y-axis range
-            lv_chart_set_range(graph_charts[screen_num], LV_CHART_AXIS_PRIMARY_Y, y_min, y_max);
-            
-            // Update Y-axis labels
-            if (y_min_labels[screen_num]) {
-                char lbuf[16];
-                snprintf(lbuf, sizeof(lbuf), "%d", y_min);
-                lv_label_set_text(y_min_labels[screen_num], lbuf);
-            }
-            if (y_max_labels[screen_num]) {
-                char lbuf[16];
-                snprintf(lbuf, sizeof(lbuf), "%d", y_max);
-                lv_label_set_text(y_max_labels[screen_num], lbuf);
-            }
+            graph_apply_range(screen_num, actual_min, actual_max, scale);
             
             lv_chart_refresh(graph_charts[screen_num]);
         }
@@ -495,6 +537,14 @@ void graph_display_destroy(int screen_num) {
     if (y_max_labels[screen_num]) {
         lv_obj_del(y_max_labels[screen_num]);
         y_max_labels[screen_num] = NULL;
+    }
+    if (time_start_labels[screen_num]) {
+        lv_obj_del(time_start_labels[screen_num]);
+        time_start_labels[screen_num] = NULL;
+    }
+    if (time_now_labels[screen_num]) {
+        lv_obj_del(time_now_labels[screen_num]);
+        time_now_labels[screen_num] = NULL;
     }
     
     if (bg_panels[screen_num]) {

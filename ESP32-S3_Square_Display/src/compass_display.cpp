@@ -285,6 +285,13 @@ void compass_display_create(int n) {
     compass_display_update(n, 0.0f, 0);
 }
 
+void compass_display_no_heading(int n) {
+    if (n < 0 || n >= NUM_SCREENS) return;
+    if (!c_hdg_lbl[n]) return;
+    lv_label_set_text(c_hdg_lbl[n], "---\xc2\xb0");
+    lv_label_set_text(c_card_lbl[n], "");
+}
+
 void compass_display_update(int n, float heading_deg, int heading_true) {
     if (n < 0 || n >= NUM_SCREENS) return;
     if (!c_hdg_lbl[n]) return;

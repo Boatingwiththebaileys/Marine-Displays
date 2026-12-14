@@ -380,6 +380,12 @@ static bool no_data(uint32_t age_ms) {
     return data_timeout_sec != 0 && age_ms > (uint32_t)data_timeout_sec * 1000UL;
 }
 
+// True when something last arrived at last_ms (millis(), 0 = never) is too
+// old to show, by the same No data after rule as the value screens.
+bool no_data_since(uint32_t last_ms) {
+    return no_data(last_ms == 0 ? UINT32_MAX : millis() - last_ms);
+}
+
 float get_live_sensor_value(int index) {
     if (index < 0 || index >= TOTAL_PARAMS) return NAN;
     uint32_t t = 0;

@@ -62,6 +62,7 @@ extern uint16_t data_timeout_sec;
 float get_live_sensor_value(int index);
 // Value for any path, or NAN if it has no data (see data_timeout_sec).
 float get_live_value_by_path(const String& path);
+bool no_data_since(uint32_t last_ms);   // see data_timeout_sec
 void set_sensor_value(int index, float value);
 
 // Metadata getters (thread-safe)

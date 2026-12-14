@@ -22,9 +22,19 @@
 extern volatile float g_nav_latitude;
 extern volatile float g_nav_longitude;
 extern char g_sk_datetime[32];
+extern volatile uint32_t g_nav_pos_ms;       // millis() when the position last arrived (0 = never)
+extern volatile uint32_t g_sk_datetime_ms;   // millis() when the date/time last arrived (0 = never)
 extern SemaphoreHandle_t sensor_mutex;
 
-// Get a stored value by its SignalK path, or NAN if not received yet
+// "No data after" (Device page): values show --- and needles hide when a
+// path has sent nothing for this many seconds. 0 = never.
+extern uint16_t data_timeout_sec;
+#define DATA_TIMEOUT_DEFAULT_SEC 120
+// True when something last arrived at last_ms (millis(), 0 = never) is too old to show
+bool no_data_since(uint32_t last_ms);
+
+// Get a stored value by its SignalK path, or NAN if not received yet or
+// nothing has arrived for data_timeout_sec
 float get_sensor_value_by_path(const String& path);
 
 // Get SignalK metadata (units, description) for a path
