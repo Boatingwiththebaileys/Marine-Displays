@@ -1,7 +1,8 @@
 #include "unit_convert.h"
+#include "nmea2000_config.h"
 #include <math.h>
 
-UnitSystem unit_system = UNIT_NAUTICAL_METRIC;  // default: knots / °C / mbar
+UnitSystem unit_system = UNIT_NAUTICAL_METRIC;  // default: knots / °C / bar
 
 static const char* const system_names[] = {
     "Metric",
@@ -76,11 +77,22 @@ float convert_unit(float si_value, const String& si_unit, String& out_unit) {
         return c;
     }
 
-    // Pressure: Pa → mbar or PSI
+    // Pressure, as Signal K's unit presets:
+    // engine and other fluid pressures ("Pa"): bar on Metric, PSI on Imperial;
+    // atmospheric pressure ("Pa_atm", see the path overload): mbar on Metric
+    // and UK, inHg on US.
     if (si_unit == "Pa") {
         if (uses_psi()) {
             out_unit = "PSI";
             return si_value * 0.000145038f;
+        }
+        out_unit = "bar";
+        return si_value / 100000.0f;
+    }
+    if (si_unit == "Pa_atm") {
+        if (unit_system == UNIT_IMPERIAL_US || unit_system == UNIT_NAUTICAL_IMP_US) {
+            out_unit = "inHg";
+            return si_value * 0.0002953f;
         }
         out_unit = "mbar";
         return si_value / 100.0f;
@@ -276,6 +288,11 @@ static const DecEntry decimal_table[] = {
 
 uint8_t get_display_decimals(const char* description) {
     if (!description || description[0] == '\0') return 1;
+    // Pressures: decimals depend on the unit (bar 4.2, PSI 61, mbar 1013, inHg 29.92)
+    if (strstr(description, "Atmospheric Pressure") || strstr(description, "Barometric Pressure"))
+        return (unit_system == UNIT_IMPERIAL_US || unit_system == UNIT_NAUTICAL_IMP_US) ? 2 : 0;
+    if (strstr(description, "Oil Pressure") || strstr(description, "Boost"))
+        return uses_psi() ? 0 : 1;
     for (const DecEntry* e = decimal_table; e->label; ++e)
         if (strcmp(description, e->label) == 0) return e->dp;
     return 1;  // sensible default
@@ -291,11 +308,23 @@ void format_display_value(char* buf, size_t len, float value, const char* descri
     }
 }
 
+// True for air pressure (barometer) rather than engine/fluid pressure.
+// Signal K: environment.*.pressure; NMEA 2000: Atmospheric/Barometric Pressure.
+static bool is_atmospheric_path(const String& path) {
+    {
+        N2kField f = n2k_field_from_stored(path);
+        if (f == N2K_ATMOSPHERIC_PRESSURE || f == N2K_BAROMETRIC_PRESSURE) return true;
+    }
+    return path.indexOf("environment") >= 0 || path.indexOf("tmospheric") >= 0 ||
+           path.indexOf("arometric") >= 0;
+}
+
 float convert_unit(float si_value, const String& si_unit, const String& path, String& out_unit) {
     String effective_unit = si_unit;
     if (effective_unit.length() == 0) {
         effective_unit = infer_unit_from_path(path);
     }
+    if (effective_unit == "Pa" && is_atmospheric_path(path)) effective_unit = "Pa_atm";
 
     // Depth / vessel dimension paths: convert m → ft for imperial, otherwise keep m
     if (effective_unit == "m" &&

@@ -12,6 +12,8 @@
 #include "screen_render.h"
 #include "screen_config.h"
 #include "signalk_config.h"
+#include "local_time.h"
+#include "fixed_text.h"
 #include "unit_convert.h"
 #include "LVGL_Driver.h"
 #include <lvgl.h>
@@ -72,9 +74,20 @@ static lv_obj_t*   c_deg_lbl[C_N_LABELS]    = {};
 static lv_obj_t*   c_ptr_lines[2]           = {};
 static lv_point_t  c_ptr_pts[2][2]          = {};
 
-static lv_obj_t* val_pos_lat    = NULL;  // Position: latitude
-static lv_obj_t* val_pos_lon    = NULL;  // Position: longitude
-static lv_obj_t* val_pos_time   = NULL;  // Position: UTC time
+static FixedText val_pos_lat    = {};    // Position: latitude (fixed-width digits)
+static FixedText val_pos_lon    = {};    // Position: longitude (fixed-width digits)
+static FixedText val_pos_time   = {};    // Position: time, fixed-width digits, zone after it
+static lv_obj_t* val_pos_zone   = NULL;  // "GMT", "UTC+5:30" (smaller font)
+static char      pos_zone_txt[12] = {};
+
+// Show the Position time and zone, changing only the cells whose text changed.
+static void set_pos_time(const char* t, const char* zone) {
+    fixed_text_set(val_pos_time, t);
+    if (strcmp(pos_zone_txt, zone) != 0 && val_pos_zone) {
+        lv_label_set_text(val_pos_zone, zone);
+        snprintf(pos_zone_txt, sizeof(pos_zone_txt), "%s", zone);
+    }
+}
 static lv_obj_t* val_pos_date   = NULL;  // Position: date
 
 static lv_obj_t* graph_chart    = NULL;  // Graph: chart object
@@ -145,7 +158,10 @@ static void clear_label_refs() {
     for (int i = 0; i < C_N_TICKS; i++) c_tick_lines[i] = NULL;
     for (int i = 0; i < C_N_LABELS; i++) c_deg_lbl[i] = NULL;
     c_ptr_lines[0] = c_ptr_lines[1] = NULL;
-    val_pos_lat = val_pos_lon = val_pos_time = val_pos_date = NULL;
+    val_pos_lat = FixedText{};
+    val_pos_lon = FixedText{};
+    val_pos_time = FixedText{};
+    val_pos_date = val_pos_zone = NULL;
     graph_chart = NULL;
     graph_ser1 = graph_ser2 = NULL;
     slot_graph = {};
@@ -708,12 +724,9 @@ static void render_position(lv_obj_t* scr, const RlcdScreenConfig& cfg) {
     lv_obj_align(lat_lbl, LV_ALIGN_TOP_LEFT, 10, 26);
 
     // LAT value (inter_48)
-    val_pos_lat = lv_label_create(scr);
-    lv_label_set_text(val_pos_lat, "---");
-    lv_obj_set_style_text_color(val_pos_lat, lv_color_black(), 0);
-    lv_obj_set_style_text_font(val_pos_lat, &inter_48, 0);
-    lv_obj_set_style_text_align(val_pos_lat, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(val_pos_lat, LV_ALIGN_TOP_MID, 0, 44);
+    fixed_text_create(val_pos_lat, scr, &inter_48, lv_color_black());
+    fixed_text_set(val_pos_lat, "---");
+    lv_obj_align(val_pos_lat.row, LV_ALIGN_TOP_MID, 0, 44);
 
     // LON label
     lv_obj_t* lon_lbl = lv_label_create(scr);
@@ -723,12 +736,9 @@ static void render_position(lv_obj_t* scr, const RlcdScreenConfig& cfg) {
     lv_obj_align(lon_lbl, LV_ALIGN_TOP_LEFT, 10, 100);
 
     // LON value (inter_48)
-    val_pos_lon = lv_label_create(scr);
-    lv_label_set_text(val_pos_lon, "---");
-    lv_obj_set_style_text_color(val_pos_lon, lv_color_black(), 0);
-    lv_obj_set_style_text_font(val_pos_lon, &inter_48, 0);
-    lv_obj_set_style_text_align(val_pos_lon, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(val_pos_lon, LV_ALIGN_TOP_MID, 0, 118);
+    fixed_text_create(val_pos_lon, scr, &inter_48, lv_color_black());
+    fixed_text_set(val_pos_lon, "---");
+    lv_obj_align(val_pos_lon.row, LV_ALIGN_TOP_MID, 0, 118);
 
     // Divider 2
     static lv_point_t div2_pts[] = {{10, 178}, {390, 178}};
@@ -737,12 +747,22 @@ static void render_position(lv_obj_t* scr, const RlcdScreenConfig& cfg) {
     lv_obj_set_style_line_color(d2, lv_color_black(), 0);
 
     // Time value (inter_48)
-    val_pos_time = lv_label_create(scr);
-    lv_label_set_text(val_pos_time, "--:--:-- UTC");
-    lv_obj_set_style_text_color(val_pos_time, lv_color_black(), 0);
-    lv_obj_set_style_text_font(val_pos_time, &inter_48, 0);
-    lv_obj_set_style_text_align(val_pos_time, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(val_pos_time, LV_ALIGN_TOP_MID, 0, 190);
+    // Time: fixed-width cells so it doesn't shift as digits change, then the zone smaller
+    fixed_text_create(val_pos_time, scr, &inter_48, lv_color_black());
+    val_pos_zone = lv_label_create(val_pos_time.row);
+    lv_obj_set_style_text_font(val_pos_zone, &inter_24, 0);
+    lv_obj_set_style_text_color(val_pos_zone, lv_color_black(), 0);
+    lv_obj_set_style_pad_left(val_pos_zone, 10, 0);
+    lv_obj_set_style_pad_bottom(val_pos_zone, inter_48.base_line - inter_24.base_line, 0);
+    lv_label_set_text(val_pos_zone, "");
+    pos_zone_txt[0] = 0;
+    {
+        int y, mo, d, h, mi, s;
+        char zone[12];
+        local_time_from_utc("2000-01-01T00:00:00", y, mo, d, h, mi, s, zone, sizeof(zone));
+        set_pos_time("--:--:--", zone);
+    }
+    lv_obj_align(val_pos_time.row, LV_ALIGN_TOP_MID, 0, 190);
 
     // Date (inter_16)
     val_pos_date = lv_label_create(scr);
@@ -1249,21 +1269,25 @@ void update_screen_values() {
             break;
         }
         case DISPLAY_TYPE_POSITION: {
-            if (val_pos_lat) {
+            if (val_pos_lat.row) {
                 format_lat(buf, sizeof(buf), g_nav_latitude, cfg.pos_format);
-                lv_label_set_text(val_pos_lat, buf);
+                fixed_text_set(val_pos_lat, buf);
             }
-            if (val_pos_lon) {
+            if (val_pos_lon.row) {
                 format_lon(buf, sizeof(buf), g_nav_longitude, cfg.pos_format);
-                lv_label_set_text(val_pos_lon, buf);
+                fixed_text_set(val_pos_lon, buf);
             }
-            if (g_sk_datetime[0] && strlen(g_sk_datetime) >= 19) {
-                if (val_pos_time) {
-                    snprintf(buf, sizeof(buf), "%.8s UTC", g_sk_datetime + 11);
-                    lv_label_set_text(val_pos_time, buf);
+            int y, mo, d, h, mi, s;
+            char zone[12];
+            if (g_sk_datetime[0] && strlen(g_sk_datetime) >= 19 &&
+                local_time_from_utc(g_sk_datetime, y, mo, d, h, mi, s, zone, sizeof(zone))) {
+                // Shown in the Device page time zone
+                if (val_pos_time.row) {
+                    snprintf(buf, sizeof(buf), "%02d:%02d:%02d", h, mi, s);
+                    set_pos_time(buf, zone);
                 }
                 if (val_pos_date) {
-                    snprintf(buf, sizeof(buf), "%.10s", g_sk_datetime);
+                    snprintf(buf, sizeof(buf), "%04d-%02d-%02d", y, mo, d);
                     lv_label_set_text(val_pos_date, buf);
                 }
             }

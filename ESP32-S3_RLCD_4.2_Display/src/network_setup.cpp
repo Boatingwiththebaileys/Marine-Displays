@@ -16,6 +16,7 @@
 #include <esp_task_wdt.h>
 #include <lwip/sockets.h>
 #include "network_setup.h"
+#include "local_time.h"
 #include "screen_config.h"
 #include "screen_render.h"
 #include "version.h"
@@ -71,6 +72,9 @@ static String saved_hostname = "";
 // reach setup mode.
 static const uint16_t WIFI_WAIT_DEFAULT = 15, WIFI_WAIT_MIN = 15, WIFI_WAIT_MAX = 300;
 uint16_t wifi_wait_sec = WIFI_WAIT_DEFAULT;
+// Time zone (Device page): offset from UTC in minutes, plus BST summer hour
+int16_t tz_offset_min = 0;
+bool tz_bst = false;
 static uint8_t saved_unit_system = 3;  // 0=Metric,1=Imp US,2=Imp UK,3=Naut Met,4=Naut US,5=Naut UK
 
 uint16_t auto_scroll_sec = 0; // 0=off, otherwise seconds between screen changes
@@ -97,6 +101,8 @@ void save_preferences() {
     preferences.putString("hostname", saved_hostname);
     preferences.putUShort("wifi_wait", wifi_wait_sec);
     preferences.putUChar("unit_system", saved_unit_system);
+    preferences.putShort("tz_offset", tz_offset_min);
+    preferences.putBool("tz_bst", tz_bst);
     preferences.putUChar("buzzer_mode", buzzer_mode);
     preferences.putUChar("alert_vol", alert_volume);
     preferences.putUShort("buzzer_cd", buzzer_cooldown_sec);
@@ -132,6 +138,9 @@ void load_preferences() {
         if (wifi_wait_sec < WIFI_WAIT_MIN || wifi_wait_sec > WIFI_WAIT_MAX) wifi_wait_sec = WIFI_WAIT_DEFAULT;
         saved_unit_system = preferences.getUChar("unit_system", 3);
         unit_system = (UnitSystem)saved_unit_system;
+        tz_offset_min = preferences.getShort("tz_offset", 0);
+        if (tz_offset_min < TZ_OFFSET_MIN_MIN || tz_offset_min > TZ_OFFSET_MIN_MAX || tz_offset_min % 15) tz_offset_min = 0;
+        tz_bst = preferences.getBool("tz_bst", false);
         buzzer_mode = preferences.getUChar("buzzer_mode", 1);
         alert_volume   = preferences.getUChar("alert_vol", 80);
         buzzer_cooldown_sec = preferences.getUShort("buzzer_cd", 60);
@@ -403,6 +412,18 @@ static void handle_device_page() {
     html += "<option value='4'" + String(saved_unit_system==4?" selected":"") + ">Nautical Imperial US</option>";
     html += "<option value='5'" + String(saved_unit_system==5?" selected":"") + ">Nautical Imperial UK</option>";
     html += "</select></div>";
+    // Time zone: offset from UTC, plus BST summer hour
+    html += "<div class='form-row'><label>Time zone:</label><select name='tz_offset'>";
+    for (int m = TZ_OFFSET_MIN_MIN; m <= TZ_OFFSET_MIN_MAX; m += 30) {
+        int a = m < 0 ? -m : m;
+        char t[16];
+        if (m == 0) snprintf(t, sizeof(t), "UTC");
+        else snprintf(t, sizeof(t), "UTC%c%d:%02d", m < 0 ? '-' : '+', a / 60, a % 60);
+        html += "<option value='" + String(m) + "'" + String(m == tz_offset_min ? " selected" : "") + ">" + t + "</option>";
+    }
+    html += "</select></div>";
+    html += "<div class='form-row'><label>BST:</label><input type='checkbox' name='tz_bst' value='1'" + String(tz_bst ? " checked" : "") +
+            " style='width:auto'> <small style='color:#666'>Add 1 hour for summer time (last Sunday in March to last Sunday in October)</small></div>";
     html += "<div id='unit-summary' style='margin:10px 0 14px 148px;padding:8px 12px;background:#f4f6fa;border-radius:6px;font-size:13px;color:#555;line-height:1.6;'></div>";
 
     // Buzzer mode
@@ -438,12 +459,12 @@ static void handle_device_page() {
     html += "<script>"
            "var us=document.querySelector('select[name=unit_system]'),ud=document.getElementById('unit-summary');"
            "var info=["
-           "'Speed: km/h &bull; Temp: &deg;C &bull; Pressure: bar &bull; Depth: m &bull; Volume: L',"
-           "'Speed: mph &bull; Temp: &deg;F &bull; Pressure: PSI &bull; Depth: ft &bull; Volume: US gal',"
-           "'Speed: mph &bull; Temp: &deg;C &bull; Pressure: PSI &bull; Depth: ft &bull; Volume: UK gal',"
-           "'Speed: kn &bull; Temp: &deg;C &bull; Pressure: bar &bull; Depth: m &bull; Volume: L',"
-           "'Speed: kn &bull; Temp: &deg;F &bull; Pressure: PSI &bull; Depth: ft &bull; Volume: US gal',"
-           "'Speed: kn &bull; Temp: &deg;C &bull; Pressure: PSI &bull; Depth: ft &bull; Volume: UK gal'"
+           "'Speed: km/h &bull; Temp: &deg;C &bull; Pressure: bar &bull; Barometer: mbar &bull; Depth: m &bull; Volume: L',"
+           "'Speed: mph &bull; Temp: &deg;F &bull; Pressure: PSI &bull; Barometer: inHg &bull; Depth: ft &bull; Volume: US gal',"
+           "'Speed: mph &bull; Temp: &deg;C &bull; Pressure: PSI &bull; Barometer: mbar &bull; Depth: ft &bull; Volume: UK gal',"
+           "'Speed: kn &bull; Temp: &deg;C &bull; Pressure: bar &bull; Barometer: mbar &bull; Depth: m &bull; Volume: L',"
+           "'Speed: kn &bull; Temp: &deg;F &bull; Pressure: PSI &bull; Barometer: inHg &bull; Depth: ft &bull; Volume: US gal',"
+           "'Speed: kn &bull; Temp: &deg;C &bull; Pressure: PSI &bull; Barometer: mbar &bull; Depth: ft &bull; Volume: UK gal'"
            "];"
            "function uu(){ud.innerHTML=info[us.value]||'';}"
            "us.addEventListener('change',uu);uu();"
@@ -470,6 +491,12 @@ static void handle_save_device() {
     }
     saved_unit_system = (uint8_t)config_server.arg("unit_system").toInt();
     unit_system = (UnitSystem)saved_unit_system;
+    if (config_server.hasArg("tz_offset")) {
+        int tz = config_server.arg("tz_offset").toInt();
+        if (tz < TZ_OFFSET_MIN_MIN || tz > TZ_OFFSET_MIN_MAX || tz % 15) tz = 0;
+        tz_offset_min = (int16_t)tz;
+    }
+    tz_bst = config_server.hasArg("tz_bst");
     buzzer_mode = (uint8_t)config_server.arg("buzzer_mode").toInt();
     if (buzzer_mode > 2) buzzer_mode = 0;
     alert_volume = (uint8_t)config_server.arg("alert_vol").toInt();

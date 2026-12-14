@@ -68,7 +68,10 @@ float convert_unit(float si_value, const String& si_unit, String& out_unit) {
         return c;
     }
 
-    // Pressure: Pa → bar or PSI
+    // Pressure, as Signal K's unit presets:
+    // engine and other fluid pressures ("Pa"): bar on Metric, PSI on Imperial;
+    // atmospheric pressure ("Pa_atm", see the path overload): mbar on Metric
+    // and UK, inHg on US.
     if (si_unit == "Pa") {
         if (uses_psi()) {
             out_unit = "PSI";
@@ -76,6 +79,14 @@ float convert_unit(float si_value, const String& si_unit, String& out_unit) {
         }
         out_unit = "bar";
         return si_value / 100000.0f;
+    }
+    if (si_unit == "Pa_atm") {
+        if (unit_system == UNIT_IMPERIAL_US || unit_system == UNIT_NAUTICAL_IMP_US) {
+            out_unit = "inHg";
+            return si_value * 0.0002953f;
+        }
+        out_unit = "mbar";
+        return si_value / 100.0f;
     }
 
     // Ratio → %
@@ -153,10 +164,18 @@ float convert_angle_rad(float rad) {
     return rad * 57.2957795f;
 }
 
+// True for air pressure (barometer) rather than engine/fluid pressure.
+// Signal K: environment.*.pressure; NMEA 2000: Atmospheric/Barometric Pressure.
+static bool is_atmospheric_path(const String& path) {
+    return path.indexOf("environment") >= 0 || path.indexOf("tmospheric") >= 0 ||
+           path.indexOf("arometric") >= 0;
+}
+
 float convert_unit(float si_value, const String& si_unit, const String& path, String& out_unit) {
     String effective_unit = si_unit;
     if (effective_unit.length() == 0) {
         effective_unit = infer_unit_from_path(path);
     }
+    if (effective_unit == "Pa" && is_atmospheric_path(path)) effective_unit = "Pa_atm";
     return convert_unit(si_value, effective_unit, out_unit);
 }

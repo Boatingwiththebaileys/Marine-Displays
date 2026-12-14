@@ -196,7 +196,7 @@
     <ul>
       <li>Values are converted to the units chosen in <a href="#device">Device Settings</a>. Percentages show as whole numbers, e.g. 56 %.</li>
       <li>They can also show <b>text</b> from Signal K, such as an engine's state ("running") or an autopilot mode. Long text drops to a smaller font so it fits, and is cut short with ".." if it still doesn't.</li>
-      <li>The time and date can be shown: on Signal K use <code>navigation.datetime</code>; on NMEA 2000 choose <b>Time (UTC)</b> or <b>Date (UTC)</b>.</li>
+      <li>The time and date can be shown: on Signal K use <code>navigation.datetime</code>; on NMEA 2000 choose <b>Time (UTC)</b> or <b>Date (UTC)</b>. They're shown in the time zone set in <a href="#device">Device Settings</a>.</li>
       <li>Wind angles show which side the wind is on, e.g. <b>45° P</b> or <b>45° S</b>.</li>
       <li><b>--</b> means there's no data for that value: none has arrived yet, the path is wrong, or nothing has arrived for the <a href="#device">No data after</a> time. Gauge needles disappear in the same cases.</li>
     </ul>
@@ -321,16 +321,18 @@
       <li><b>Screen sleep</b> (Square): always on, or off after 1–30 minutes.</li>
       <li><b>Auto-scroll</b>: off, or move to the next screen every 5–60 seconds.</li>
       <li><b>No data after</b> (web page only): how long a reading can be missing before its gauge needle disappears and Single, Dual, Quad and Gauge + Value screens show <b>--</b>. Choose 10 seconds to 10 minutes, or Never to keep the last reading. The default is 2 minutes; pick a longer time if some of your data only updates now and then.</li>
-      <li><b>Units</b>: how Single, Dual and Quad Value displays show values:</li>
+      <li><b>Time zone</b>: the time on the Position screen and in Time and Date fields is shown at this offset from UTC (UTC by default).</li>
+      <li><b>BST</b>: tick it to add an hour for summer time, from the last Sunday in March to the last Sunday in October. The change happens by itself. With the time zone at UTC, the time is labelled <b>GMT</b> in winter and <b>BST</b> in summer.</li>
+      <li><b>Units</b>: how Single, Dual and Quad Value displays show values. These match Signal K's unit presets; engine pressures (oil, transmission, boost) and the barometer use different units:</li>
     </ul>
     <div class="table-wrap"><table>
-      <tr><th>Units setting</th><th>Speed</th><th>Distance</th><th>Depth</th><th>Temperature</th><th>Volume</th><th>Pressure</th></tr>
-      <tr><td>Metric</td><td>km/h</td><td>km</td><td>m</td><td>°C</td><td>L</td><td>bar</td></tr>
-      <tr><td>Imperial US</td><td>mph</td><td>mi</td><td>ft</td><td>°F</td><td>US gal</td><td>PSI</td></tr>
-      <tr><td>Imperial UK</td><td>mph</td><td>mi</td><td>ft</td><td>°C</td><td>UK gal</td><td>PSI</td></tr>
-      <tr><td>Nautical Metric</td><td>kn</td><td>nm</td><td>m</td><td>°C</td><td>L</td><td>bar</td></tr>
-      <tr><td>Nautical Imperial US</td><td>kn</td><td>nm</td><td>ft</td><td>°F</td><td>US gal</td><td>PSI</td></tr>
-      <tr><td>Nautical Imperial UK</td><td>kn</td><td>nm</td><td>ft</td><td>°C</td><td>UK gal</td><td>PSI</td></tr>
+      <tr><th>Units setting</th><th>Speed</th><th>Distance</th><th>Depth</th><th>Temperature</th><th>Volume</th><th>Engine pressure</th><th>Barometer</th></tr>
+      <tr><td>Metric</td><td>km/h</td><td>km</td><td>m</td><td>°C</td><td>L</td><td>bar</td><td>mbar</td></tr>
+      <tr><td>Imperial US</td><td>mph</td><td>mi</td><td>ft</td><td>°F</td><td>US gal</td><td>PSI</td><td>inHg</td></tr>
+      <tr><td>Imperial UK</td><td>mph</td><td>mi</td><td>ft</td><td>°C</td><td>UK gal</td><td>PSI</td><td>mbar</td></tr>
+      <tr><td>Nautical Metric</td><td>kn</td><td>nm</td><td>m</td><td>°C</td><td>L</td><td>bar</td><td>mbar</td></tr>
+      <tr><td>Nautical Imperial US</td><td>kn</td><td>nm</td><td>ft</td><td>°F</td><td>US gal</td><td>PSI</td><td>inHg</td></tr>
+      <tr><td>Nautical Imperial UK</td><td>kn</td><td>nm</td><td>ft</td><td>°C</td><td>UK gal</td><td>PSI</td><td>mbar</td></tr>
     </table></div>
   </section>
 
@@ -341,7 +343,7 @@
     <ul>
       <li><b>Network Setup</b> shows a live count of NMEA 2000 messages received, which is a quick check that the bus is connected.</li>
       <li>The display only listens; it never sends anything onto the NMEA 2000 bus.</li>
-      <li><b>Time (UTC)</b> and <b>Date (UTC)</b> come from your GPS (PGN 126992 or 129029).</li>
+      <li><b>Time (UTC)</b> and <b>Date (UTC)</b> come from your GPS (PGN 126992 or 129029), and are shown in the time zone set in Device Settings.</li>
     </ul>
     <h3>What's on your network</h3>
     <p>When you choose a field for a screen, the list shows what your display has heard on the network:</p>

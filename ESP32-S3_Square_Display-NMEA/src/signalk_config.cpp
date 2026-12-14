@@ -1,5 +1,6 @@
 #include "nmea2000_config.h"
 #include "signalk_config.h"
+#include "local_time.h"
 #include "network_setup.h"
 #include "screen_config_c_api.h"
 #include <WiFi.h>
@@ -171,29 +172,31 @@ void set_sensor_metadata(int index, const char* unit, const char* description) {
 
 // Get sensor value by path (for number and dual displays that may use non-gauge paths)
 // ── Text values ─────────────────────────────────────────────────────────────
-// Time / date from the display's clock (set from the network, UTC).
+// Time / date from the display's clock (set from the network, UTC), shown in
+// the time zone set on the Device page.
 // want_time: "14:32", else "20 Nov 2026". Returns "--" until the clock is set.
 static void clock_text(bool want_time, String& text, String& desc) {
     static const char* const MON[12] = {"Jan","Feb","Mar","Apr","May","Jun",
                                         "Jul","Aug","Sep","Oct","Nov","Dec"};
     int yr, mo, dy, hr, mn, sc;
+    char zone[12];
     if (g_nav_datetime[0] == '\0' ||
-        sscanf(g_nav_datetime, "%d-%d-%dT%d:%d:%d", &yr, &mo, &dy, &hr, &mn, &sc) != 6 ||
-        mo < 1 || mo > 12) {
+        !local_time_from_utc(g_nav_datetime, yr, mo, dy, hr, mn, sc, zone, sizeof(zone))) {
+        local_time_from_utc("2000-01-01T00:00:00", yr, mo, dy, hr, mn, sc, zone, sizeof(zone));
         text = "--";
-        desc = want_time ? "Time (UTC)" : "Date (UTC)";
+        desc = String(want_time ? "Time (" : "Date (") + zone + ")";
         return;
     }
-    char b[24];
+    char b[32];
     if (want_time) {
         snprintf(b, sizeof(b), "%02d:%02d", hr, mn);
         text = b;
-        snprintf(b, sizeof(b), "UTC  %d %s %d", dy, MON[mo - 1], yr);
+        snprintf(b, sizeof(b), "%s  %d %s %d", zone, dy, MON[mo - 1], yr);
         desc = b;
     } else {
         snprintf(b, sizeof(b), "%d %s %d", dy, MON[mo - 1], yr);
         text = b;
-        desc = "Date (UTC)";
+        desc = String("Date (") + zone + ")";
     }
 }
 
