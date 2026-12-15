@@ -1,3 +1,4 @@
+#include <Arduino.h>
 /*****************************************************************************
   | File        :   LVGL_Driver.c
   
@@ -170,7 +171,10 @@ void Lvgl_Init(void)
   // Completes full redraw in 2 flush operations instead of 30+
   buf1 = (lv_color_t*) heap_caps_malloc((ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 2) * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
   buf2 = (lv_color_t*) heap_caps_malloc((ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 2) * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
-  lv_disp_draw_buf_init( &draw_buf, buf1, buf2, ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 2);                    
+  lv_disp_draw_buf_init( &draw_buf, buf1, buf2, ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 2);
+  Serial.printf("[LVGL] draw buffers 2 x %u bytes in %s\n",
+                (unsigned)(ESP_PANEL_LCD_WIDTH * ESP_PANEL_LCD_HEIGHT / 2 * sizeof(lv_color_t)),
+                (buf1 && buf2) ? "PSRAM" : "NOWHERE (allocation failed)");                    
 
   /*Initialize the display*/
   lv_disp_drv_init( &disp_drv );

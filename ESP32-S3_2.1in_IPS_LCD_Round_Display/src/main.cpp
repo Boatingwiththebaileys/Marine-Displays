@@ -16,6 +16,7 @@ bool test_mode = false;
 #include "gauge_config.h"
 #include "needle_style.h"
 #include "gauge_number_display.h"
+#include "round_screens.h"
 #include "unit_convert.h"
 #include "version.h"
 
@@ -248,6 +249,21 @@ extern "C" void update_needles_for_screen(int screen_num) {
     extern bool test_mode;
     if (test_mode) return;
 
+    // Single Value and Wind screens: update them; their gauge needles stay hidden
+    {
+        int s = screen_num - 1;
+        uint8_t t = screen_configs[s].display_type;
+        if (t == DISPLAY_TYPE_NUMBER || t == DISPLAY_TYPE_WIND) {
+            lv_obj_t* tops[5] = {ui_Needle, ui_Needle2, ui_Needle3, ui_Needle4, ui_Needle5};
+            lv_obj_t* bots[5] = {ui_Lower_Needle, ui_Lower_Needle2, ui_Lower_Needle3, ui_Lower_Needle4, ui_Lower_Needle5};
+            set_needle_shown(tops[s], false);
+            set_needle_shown(bots[s], false);
+            if (t == DISPLAY_TYPE_NUMBER) round_number_update(s);
+            else                          round_wind_update(s);
+            return;
+        }
+    }
+
     // Update center number for Gauge+Number screens
     update_gauge_number_center(screen_num);
 
@@ -444,6 +460,10 @@ void setup() {
     
     Serial.println("\n\n=== ESP32 2.1in Round Display Starting ===");
     Serial.printf("Firmware version: %s\n", FW_VERSION);
+    Serial.printf("[MEM] boot: iRAM free=%u largest=%u | PSRAM free=%u\n",
+                  heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                  heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                  heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     Serial.flush();
     
     // I2C and IO expander
@@ -555,6 +575,20 @@ void setup() {
 
 void loop() {
     config_server.handleClient();
+
+    // Memory once a minute: internal RAM free / largest block / lowest since
+    // start-up, and PSRAM free (as on the 4" Square)
+    {
+        static unsigned long last_mem_log = 0;
+        if (millis() - last_mem_log >= 60000UL) {
+            last_mem_log = millis();
+            Serial.printf("[MEM] iRAM free=%u largest=%u lowest=%u | PSRAM free=%u\n",
+                          heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                          heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                          heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                          heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        }
+    }
     // Use Signal K data instead of demo animation
     static int16_t needle_angle = 0;
     static int16_t lower_needle_angle = 0;
@@ -668,6 +702,14 @@ void loop() {
                 default:
                     break;
             }
+            // Single Value and Wind screens don't show the gauges. Single Value
+            // uses the top gauge's zones for its own value; Wind has no alarms.
+            {
+                uint8_t t = screen_configs[screen_idx].display_type;
+                if (t == DISPLAY_TYPE_NUMBER || t == DISPLAY_TYPE_WIND) runtime_val[0] = runtime_val[1] = NAN;
+                if (t == DISPLAY_TYPE_NUMBER)
+                    runtime_val[0] = get_live_value_by_path(String(screen_configs[screen_idx].gauge_num_center_path));
+            }
 
             // For each gauge, choose zone and optionally trigger buzzer if configured
             for (int g = 0; g < 2; ++g) {
@@ -739,6 +781,12 @@ void loop() {
                                 case 4: rval = (g==0) ? get_live_sensor_value(SCREEN4_FUEL) : get_live_sensor_value(SCREEN4_COOLANT_TEMP); break;
                                 case 5: rval = (g==0) ? get_live_sensor_value(SCREEN5_OIL_PRESSURE) : get_live_sensor_value(SCREEN5_COOLANT_TEMP); break;
                                 default: rval = NAN; break;
+                            }
+                            {
+                                uint8_t t = screen_configs[s].display_type;
+                                if (t == DISPLAY_TYPE_NUMBER || t == DISPLAY_TYPE_WIND) rval = NAN;
+                                if (t == DISPLAY_TYPE_NUMBER && g == 0)
+                                    rval = get_live_value_by_path(String(screen_configs[s].gauge_num_center_path));
                             }
                             int chosen_zone = -1;
                             float best_range = 1e30f;

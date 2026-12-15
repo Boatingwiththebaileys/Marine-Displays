@@ -11,6 +11,7 @@ It features:
 - Global or Per Screen buzzer
 - WebUI driven
 - Touch and non Touch options
+- Screen types: Gauge, Gauge + Value, Single Value (large reading, text values too) and a Wind screen
 
 NOTE -  Tested and now working.
 

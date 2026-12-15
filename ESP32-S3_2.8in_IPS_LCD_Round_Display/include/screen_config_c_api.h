@@ -18,7 +18,9 @@ extern "C" {
 // Display type enumeration
 typedef enum {
 	DISPLAY_TYPE_GAUGE = 0,        // Traditional gauge with needles
-	DISPLAY_TYPE_GAUGE_NUMBER = 4  // Gauge (top needle) + Number (center readout)
+	DISPLAY_TYPE_NUMBER = 1,       // Single Value: one large reading (centre-value settings)
+	DISPLAY_TYPE_GAUGE_NUMBER = 4, // Gauge (top needle) + Number (center readout)
+	DISPLAY_TYPE_WIND = 10         // Wind: apparent / true wind dial (same numbers as the 4" Square)
 } DisplayType;
 
 // Number display font size

@@ -11,6 +11,7 @@ It features:
 - Global or Per Screen buzzer
 - WebUI driven
 - Touch and non Touch options
+- Screen types: Gauge, Gauge + Value, Single Value (large reading, text values too) and a Wind screen
 
 ESP32-S3 2.8" IPS LCD Round Display
 

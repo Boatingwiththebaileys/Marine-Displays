@@ -759,8 +759,25 @@ void handle_gauges_page() {
     html += "function toggleGaugeConfig(screen){\n";
     html += "  var sel=document.querySelector('select[name=\"dtype_'+screen+'\"]');\n";
     html += "  if(!sel) return;\n";
+    html += "  var v=sel.value;\n";
     html += "  var gnDiv=document.getElementById('gnumcfg_'+screen);\n";
-    html += "  if(gnDiv) gnDiv.style.display=(sel.value==='4'?'block':'none');\n";
+    html += "  if(gnDiv) gnDiv.style.display=(v==='4'||v==='1'?'block':'none');\n";
+    html += "  var gt=document.getElementById('gnumtitle_'+screen);\n";
+    html += "  if(gt) gt.textContent=(v==='1'?'Value':'Center Number Config');\n";
+    html += "  var fs=document.querySelector('select[name=\"gnum_font_'+screen+'\"]');\n";
+    html += "  if(fs){ fs.querySelectorAll('option.gnsmall').forEach(function(o){o.hidden=o.disabled=(v==='1');});\n";
+    html += "    if(v==='1'&&parseInt(fs.value)<2) fs.value='2'; }\n";
+    html += "  document.querySelectorAll('.gonly_'+screen).forEach(function(e){e.style.display=(v==='1'?'none':'');});\n";
+    html += "  document.querySelectorAll('.nonly_'+screen).forEach(function(e){e.style.display=(v==='1'?'':'none');});\n";
+    html += "  document.querySelectorAll('.gside_'+screen).forEach(function(o){o.hidden=o.disabled=(v==='1');});\n";
+    html += "  var ip=document.querySelector('select[name=\"iconpos_'+screen+'_0\"]');\n";
+    html += "  if(ip&&v==='1'&&(ip.value==='1'||ip.value==='3')) ip.value='0';\n";
+    html += "  var fc=document.querySelector('input[name=\"gnum_color_'+screen+'\"]');\n";
+    html += "  if(fc&&v==='1'&&fc.value.toLowerCase()==='#000000') fc.value='#ffffff';\n";
+    html += "  var wd=document.getElementById('windcfg_'+screen);\n";
+    html += "  if(wd) wd.style.display=(v==='10'?'block':'none');\n";
+    html += "  var gc=document.getElementById('gaugecfg_'+screen);\n";
+    html += "  if(gc) gc.style.display=(v==='10'?'none':'block');\n";
     html += "}\n";
 
     // Show/hide Bottom Gauge config based on checkbox state
@@ -870,25 +887,46 @@ void handle_gauges_screen() {
     // Display Type selection
     int curDt = screen_configs[s].display_type;
     html += "<div style='margin-bottom:8px;'><label>Display Type: <select name='dtype_" + String(s) + "' onchange='toggleGaugeConfig(" + String(s) + ")'>";
+    // Same names, order and numbers as the 4" Square
     html += "<option value='0'"; if (curDt == 0) html += " selected"; html += ">Gauge</option>";
+    html += "<option value='1'"; if (curDt == 1) html += " selected"; html += ">Single Value</option>";
     html += "<option value='4'"; if (curDt == 4) html += " selected"; html += ">Gauge + Value</option>";
+    html += "<option value='10'"; if (curDt == 10) html += " selected"; html += ">Wind</option>";
     html += "</select></label></div>";
 
+    // Wind: nothing to set up
+    html += "<div id='windcfg_" + String(s) + "' style='display:" + String(curDt == 10 ? "block" : "none") + "; border:1px solid #ccc; padding:8px; margin-bottom:8px; border-radius:4px;'>";
+    html += "<b>Wind</b><p style='margin:6px 0 0'>Apparent and true wind pointers on one dial, apparent wind speed in the middle, and the apparent and true wind angles underneath. "
+            "It uses <code>environment.wind.angleApparent</code> and <code>environment.wind.speedApparent</code>, so there's nothing to enter. "
+            "If your network doesn't send true wind, your display works it out from boat speed and marks it <b>calc</b>.</p></div>";
+
     // Gauge+Number config section
-    html += "<div id='gnumcfg_" + String(s) + "' style='display:" + (curDt == 4 ? "block" : "none") + "; border:1px solid #ccc; padding:8px; margin-bottom:8px; border-radius:4px;'>";
-    html += "<b>Center Number Config</b>";
+    // (also used by Single Value: path, font size and colour of its reading)
+    html += "<div id='gnumcfg_" + String(s) + "' style='display:" + ((curDt == 4 || curDt == 1) ? "block" : "none") + "; border:1px solid #ccc; padding:8px; margin-bottom:8px; border-radius:4px;'>";
+    html += "<b id='gnumtitle_" + String(s) + "'>" + String(curDt == 1 ? "Value" : "Center Number Config") + "</b>";
     html += "<div style='margin-bottom:8px;'><label>SignalK Path: <input name='gnum_path_" + String(s) + "' type='text' value='" + String(screen_configs[s].gauge_num_center_path) + "' style='width:80%'></label></div>";
     int curFs = screen_configs[s].gauge_num_center_font_size;
     html += "<div style='margin-bottom:8px;'><label>Font Size: <select name='gnum_font_" + String(s) + "'>";
     struct { int v; const char* n; } fsopts[] = {{0,"48pt"},{1,"72pt"},{2,"96pt"},{3,"120pt"},{4,"144pt"}};
+    // Single Value starts at 96pt: smaller options are hidden for it
+    if (curDt == 1 && curFs < 2) curFs = 2;
     for (int fo = 0; fo < 5; ++fo) {
         html += "<option value='" + String(fsopts[fo].v) + "'";
+        if (fsopts[fo].v < 2) html += " class='gnsmall'" + String(curDt == 1 ? " hidden disabled" : "");
         if (curFs == fsopts[fo].v) html += " selected";
         html += ">" + String(fsopts[fo].n) + "</option>";
     }
     html += "</select></label></div>";
-    html += "<div style='margin-bottom:8px;'><label>Font Color: <input name='gnum_color_" + String(s) + "' type='color' value='" + String(screen_configs[s].gauge_num_center_font_color) + "'></label></div>";
+    // White by default (an empty colour would show as black)
+    String gnColour = String(screen_configs[s].gauge_num_center_font_color);
+    if (gnColour.length() != 7 || gnColour[0] != '#') gnColour = "#ffffff";
+    if (curDt == 1 && gnColour.equalsIgnoreCase("#000000")) gnColour = "#ffffff";
+    html += "<div style='margin-bottom:8px;'><label>Font Color: <input name='gnum_color_" + String(s) + "' type='color' value='" + gnColour + "'></label></div>";
     html += "</div>";
+
+    // Gauge settings (background, needles, icons, zones): not used by Single
+    // Value or Wind, so hidden for them (still sent on save, so they're kept)
+    html += "<div id='gaugecfg_" + String(s) + "' style='display:" + String(curDt == 10 ? "none" : "block") + ";'>";
 
     // Background selection
     String savedBg = String(screen_configs[s].background_path);
@@ -896,7 +934,10 @@ void handle_gauges_screen() {
     savedBgNorm.toLowerCase();
     savedBgNorm.replace("S://", "S:/");
     while (savedBgNorm.indexOf("//") != -1) savedBgNorm.replace("//", "/");
-    html += "<div style='margin-bottom:8px;'><label>Background: <select name='bg_" + String(s) + "'>";
+    // Parts of the gauge settings Single Value doesn't use (class gonly_):
+    // hidden for it, but still sent on save so they're kept
+    String gOnly = "class='gonly_" + String(s) + "' style='" + String(curDt == 1 ? "display:none;" : "");
+    html += "<div " + gOnly + "margin-bottom:8px;'><label>Background: <select name='bg_" + String(s) + "'>";
     html += "<option value=''";
     if (savedBg.length() == 0) html += " selected='selected'";
     html += ">Default</option>";
@@ -915,13 +956,21 @@ void handle_gauges_screen() {
     for (int g = 0; g < 2; ++g) {
         // Show Bottom Gauge checkbox (only once per screen)
         if (g == 0) {
-            html += "<div style='margin-bottom:8px;'><label>Show Bottom Gauge: <input type='checkbox' name='showbottom_" + String(s) + "' onchange='toggleBottomGaugeConfig(" + String(s) + ")'";
+            html += "<div " + gOnly + "margin-bottom:8px;'><label>Show Bottom Gauge: <input type='checkbox' name='showbottom_" + String(s) + "' onchange='toggleBottomGaugeConfig(" + String(s) + ")'";
             if (screen_configs[s].show_bottom) html += " checked";
             html += "></label></div>";
         }
         int idx = s * 2 + g;
         if (g == 1) {
+            html += "<div " + gOnly + "'>";
             html += "<div id='bottomcfg_" + String(s) + "' style='display:" + String(screen_configs[s].show_bottom ? "block" : "none") + ";'>";
+        }
+        if (g == 0) {
+            // Single Value uses the top gauge's icon and zones, for its own value
+            html += "<div class='nonly_" + String(s) + "' style='" + String(curDt == 1 ? "" : "display:none;") + "'><b>Icon and Alarm Zones</b>"
+                    "<p style='margin:4px 0 8px;'>Zones use the value as Signal K sends it (SI units, for example Kelvin and m/s). "
+                    "In a zone the icon takes its colour; Transparent hides it. The value keeps its own colour.</p></div>";
+            html += "<div " + gOnly + "'>";
         }
         html += "<b>" + String(g == 0 ? "Top Gauge" : "Bottom Gauge") + "</b>";
         // SignalK Path
@@ -938,6 +987,7 @@ void handle_gauges_screen() {
             html += ">Test</button></td></tr>";
         }
         html += "</table>";
+        if (g == 0) html += "</div>"; // close gonly (title, path, calibration)
 
         // Icon controls
         String savedIcon = String(screen_configs[s].icon_paths[g]);
@@ -966,7 +1016,10 @@ void handle_gauges_screen() {
         struct { int v; const char *n; } posopts[] = { {0,"Top"}, {1,"Right"}, {2,"Bottom"}, {3,"Left"} };
         for (int _po = 0; _po < 4; ++_po) {
             html += "<option value='" + String(posopts[_po].v) + "'";
-            if (curPos == posopts[_po].v) html += " selected='selected'";
+            // Single Value has the icon at the top or bottom only
+            if (g == 0 && (posopts[_po].v == 1 || posopts[_po].v == 3))
+                html += " class='gside_" + String(s) + "'" + String(curDt == 1 ? " hidden disabled" : "");
+            if (curPos == posopts[_po].v && !(curDt == 1 && g == 0 && (curPos == 1 || curPos == 3))) html += " selected='selected'";
             html += ">" + String(posopts[_po].n) + "</option>";
         }
         html += "</select></label></div>";
@@ -995,9 +1048,11 @@ void handle_gauges_screen() {
         html += "</div>"; // close icon-section
         if (g == 1) {
             html += "</div>"; // close bottomcfg wrapper
+            html += "</div>"; // close gonly wrapper
         }
         flushHtml(); // flush after each gauge to keep heap usage bounded
     }
+    html += "</div>"; // close gaugecfg wrapper
     flushHtml();
     config_server.sendContent(""); // close chunked transfer
 
@@ -1464,17 +1519,42 @@ void handle_needles_page() {
     html += "<div class='tab-content'>";
     html += "<h2>Needle Styles</h2>";
     html += "<form method='POST' action='/save-needles'>";
-    // Screen/gauge selectors
-    html += "<div class='form-row'><label>Screen:</label><select name='screen'>";
+    // Screen/gauge selectors. Changing either reloads the page so the fields
+    // show that needle's settings (otherwise Save would copy the old values).
+    auto typeName = [&](int i) -> String {
+        switch (screen_configs[i].display_type) {
+            case DISPLAY_TYPE_GAUGE:        return "Gauge";
+            case DISPLAY_TYPE_NUMBER:       return "Single Value";
+            case DISPLAY_TYPE_GAUGE_NUMBER: return "Gauge + Value";
+            case DISPLAY_TYPE_WIND:         return "Wind";
+            default:                        return "Unknown";
+        }
+    };
+    const char* reload = " onchange=\"location='/needles?screen='+this.form.screen.value+'&gauge='+this.form.gauge.value\"";
+    html += "<div class='form-row'><label>Screen:</label><select name='screen'" + String(reload) + ">";
     for (int i = 0; i < NUM_SCREENS; ++i) {
         // keep option value 0-based for backend, show 1-based to user
-        html += "<option value='" + String(i) + "'" + String(i==screen?" selected":"") + ">" + String(i+1) + "</option>";
+        html += "<option value='" + String(i) + "'" + String(i==screen?" selected":"") + ">" + String(i+1) + " - " + typeName(i) + "</option>";
     }
     html += "</select></div>";
-    html += "<div class='form-row'><label>Gauge:</label><select name='gauge'>";
+    html += "<div class='form-row'><label>Gauge:</label><select name='gauge'" + String(reload) + ">";
     html += "<option value='0'" + String(gauge==0?" selected":"") + ">Top</option>";
     html += "<option value='1'" + String(gauge==1?" selected":"") + ">Bottom</option>";
     html += "</select></div>";
+    // Say when this needle isn't shown, so changes here don't seem to do nothing
+    {
+        int t = screen_configs[screen].display_type;
+        String n = String(screen + 1);
+        String note;
+        if ((t == DISPLAY_TYPE_GAUGE || t == DISPLAY_TYPE_GAUGE_NUMBER) && gauge == 1 && !screen_configs[screen].show_bottom)
+            note = "The bottom gauge is switched off on screen " + n + ", so this needle isn't shown.";
+        else if (t != DISPLAY_TYPE_GAUGE && t != DISPLAY_TYPE_GAUGE_NUMBER)
+            note = "Screen " + n + " is a " + typeName(screen) + " screen, which doesn't use gauge needles.";
+        if (note.length()) {
+            html += "<p style='background:#fff3e0;color:#333;border:1px solid #ffcc80;border-radius:6px;padding:8px 10px;margin:8px 0;'>"
+                    + note + " Settings saved here are kept and used if the screen is changed to a gauge.</p>";
+        }
+    }
     // Color
     html += "<div class='form-row'><label>Color:</label><input name='color' type='color' value='" + s.color + "'></div>";
     // Width
@@ -1494,6 +1574,8 @@ void handle_needles_page() {
     html += "<p style='text-align:center; margin-top:10px;'><a href='/'>Back</a></p>";
     html += "</div></div></body></html>";
     config_server.send(200, "text/html", html);
+    // Show the screen whose needle is being edited (after the reply is sent)
+    ui_set_screen(screen + 1);   // 1-based
 }
 
 void handle_save_needles() {

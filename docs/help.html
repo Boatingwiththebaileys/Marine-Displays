@@ -165,7 +165,7 @@
     <div class="table-wrap"><table>
       <tr><th>Page</th><th>What it's for</th></tr>
       <tr><td><b>Gauges / Screen Config</b></td><td>What each of the 5 screens shows: display type, data, colours, icons, alarm zones.</td></tr>
-      <tr><td><b>Needle Styles</b></td><td>Needle colour, width, length and position for gauge screens.</td></tr>
+      <tr><td><b>Needle Styles</b></td><td>Needle colour, width, length and position for gauge screens. On the Round, the screen list shows each screen's type and your display switches to the screen you're editing.</td></tr>
       <tr><td><b>Assets</b></td><td>Upload, download and delete icon images on the SD card.</td></tr>
       <tr><td><b>Network Setup</b></td><td>WiFi, Signal K server, hostname, <b>WiFi wait</b> (how long to look for your WiFi at start-up before switching to the setup hotspot: default 15 seconds, up to 300; the screen is frozen while it looks), and on the NMEA display the data source.</td></tr>
       <tr><td><b>Device Settings</b></td><td>Brightness, buzzer, auto-scroll, screen sleep, units and <b>No data after</b>.</td></tr>
@@ -182,9 +182,9 @@
       <tr><th>Display type</th><th>What it shows</th><th>Square</th><th>Round</th><th>RLCD</th></tr>
       <tr><td>Gauge</td><td>One or two needle gauges over a background, with icons that change colour on alarm</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><td>Gauge + Value</td><td>Gauge with a large value in the middle (wind-instrument style). On the 4" Square, tick <b>Show Bottom Gauge</b> to add the bottom needle too</td><td>✓</td><td>✓</td><td></td></tr>
-      <tr><td>Single Value</td><td>One big value with low/high alarms</td><td>✓</td><td></td><td>✓</td></tr>
+      <tr><td>Single Value</td><td>One big value with low/high alarms (on the Round: 96pt and up, white by default, with an optional icon at the top or bottom; text values such as <code>navigation.state</code> show as text; alarms use the top gauge's zones, which colour the icon and can sound the buzzer)</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><td>Dual Value / Quad Value</td><td>Two or four values on one screen</td><td>✓</td><td></td><td>✓</td></tr>
-      <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td></td><td>✓</td></tr>
+      <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><td>Graph</td><td>Line or bar chart of the last 10 seconds to 30 minutes (30 seconds to 30 minutes on the RLCD), with the time span shown under the chart. A second value can be added: on the 4" Square it's drawn in its own colour, on the RLCD as a dotted line, with both readings shown above the chart</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Compass</td><td>Heading, with extra data fields</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Position</td><td>Latitude/longitude and time</td><td>✓</td><td></td><td>✓</td></tr>
@@ -205,9 +205,9 @@
     <p>The small label above each value (e.g. "Depth" or "Engine RPM") is set in a different place depending on your display:</p>
     <ul>
       <li><b>4" Square, NMEA 2000:</b> type your own label in <b>Display Label (override)</b> next to the field on the configuration page. It's there for Single, Dual and Quad Value screens and the centre value of Gauge + Value. Leave it blank to use the field's name.</li>
-      <li><b>Signal K displays</b> (4" Square, 4.2" RLCD and Round): the label comes from your Signal K server, so every display and app using that path shows the same name. The display uses the path's <b>Display Name</b> if it has one, otherwise its <b>Description</b>. To set a Display Name, log in to the server's admin page as an admin and open <b>Data → Browser</b>. On Signal K Server 2.35 or later, click the pencil under the path, type the name and press Enter. On older servers, open <b>Data → Metadata</b>, find the path, click <b>Edit</b>, fill in <b>displayName</b> (use <b>Add Field</b> if it isn't listed) and click <b>Save</b>. Then restart your display so it picks up the new name. Keep names short and leave out the units, which the display adds itself.</li>
+      <li><b>Signal K displays</b> (4" Square, 4.2" RLCD and Round): the label comes from your Signal K server, so every display and app using that path shows the same name. The display uses the path's <b>Display Name</b> if it has one, otherwise its <b>Description</b>. To set a Display Name, log in to the server's admin page as an admin and open <b>Data → Browser</b>. On Signal K Server 2.35 or later, click the pencil under the path, type the name and press Enter. On older servers, open <b>Data → Metadata</b>, find the path, click <b>Edit</b>, fill in <b>displayName</b> (use <b>Add Field</b> if it isn't listed) and click <b>Save</b>. Then save the screen on your display's web page, or restart your display, so it picks up the new name. Keep names short and leave out the units, which the display adds itself.</li>
     </ul>
-    <h3 id="wind">Wind screen (4" Square and 4.2" RLCD)</h3>
+    <h3 id="wind">Wind screen (4" Square, Round and 4.2" RLCD)</h3>
     <p>A full wind instrument on one screen, for both the Signal K and NMEA 2000 displays:</p>
     <ul>
       <li>A dial with an <b>A</b> pointer for apparent wind and a <b>T</b> pointer for true wind.</li>
@@ -216,6 +216,7 @@
       <li>If your network doesn't send true wind, your display works it out from boat speed, heading and GPS, and shows a <b>calc</b> tag next to it.</li>
       <li><b>Drift</b> (the current) shows in the middle of the boat, with a teal arrow pointing the way the current is pushing you. If your network doesn't send set and drift, your display works them out from heading, speed through the water, and GPS speed and course over ground; it needs all four, or it shows --. The arrow is hidden below about 0.1 kn.</li>
       <li><b>On the 4.2" RLCD</b> the screen is black and white: apparent wind is a solid pointer and true wind an outlined one, apparent wind speed is in the middle of the dial, and AWA and TWA are in the top corners. The close-hauled zones show as a solid band to starboard and an outlined band to port. Values your display worked out have a small <b>dot</b> beside their name instead of the calc tag. There's no drift arrow. Wind data older than 5 seconds shows --.</li>
+      <li><b>On the Round displays</b> the dial fills the screen, with apparent wind speed in the middle and AWA and TWA underneath. There are no TWS, TWD, drift or bottom fields, as there's no room inside the dial. Wind data older than 5 seconds shows --.</li>
       <li>The two bottom values can show anything else instead, such as depth and speed: enter a path for <b>Bottom-Left</b> or <b>Bottom-Right</b> in the Wind settings. Leave them empty for TWS and TWD.</li>
       <li>On Signal K it uses <code>environment.wind.angleApparent</code> and <code>environment.wind.speedApparent</code>, so no paths need entering. Missing or out-of-date data shows --.</li>
     </ul>

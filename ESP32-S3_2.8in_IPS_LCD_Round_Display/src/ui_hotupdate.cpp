@@ -2,6 +2,7 @@
 #include "ui.h"
 #include "screen_config_c_api.h"
 #include "gauge_number_display.h"
+#include "round_screens.h"
 #include <lvgl.h>
 #include "esp_log.h"
 
@@ -141,13 +142,17 @@ bool apply_icons_for_screen(int s) {
         any = true;
     }
 
-    // Display-type-aware: create/destroy gauge_number overlay
-    if (screen_configs[s].display_type == DISPLAY_TYPE_GAUGE_NUMBER) {
+    // Display-type-aware: create/destroy the overlays for this screen type
+    uint8_t dt = screen_configs[s].display_type;
+    if (dt == DISPLAY_TYPE_GAUGE_NUMBER) {
         // Bottom gauge visibility follows show_bottom setting (allows 2 gauges + number)
         gauge_number_display_create(s, screen_configs[s].gauge_num_center_font_size, screen_configs[s].gauge_num_center_font_color);
     } else {
         gauge_number_display_destroy(s);
     }
+    // Single Value and Wind cover the whole gauge screen
+    if (dt == DISPLAY_TYPE_NUMBER) round_number_create(s); else round_number_destroy(s);
+    if (dt == DISPLAY_TYPE_WIND)   round_wind_create(s);   else round_wind_destroy(s);
 
     return any;
 }

@@ -26,7 +26,7 @@ I've created some marine displays using ESP32 display boards. The idea behind th
 | 2.1" Round | ESP32-S3 2.1" round display, 480×480 | Signal K over WiFi | `ESP32-S3_2.1in_IPS_LCD_Round_Display` |
 | 4.2" RLCD | ESP32-S3 4.2" reflective LCD, easy to read in sunlight | Signal K over WiFi | `ESP32-S3_RLCD_4.2_Display` |
 
-The round displays follow a gauge-type idea: a smart gauge for engine information, batteries, wind and so on, with icons that change colour on alarm.
+The round displays follow a gauge-type idea: a smart gauge for engine information, batteries, wind and so on, with icons that change colour on alarm. They also have a large Single Value screen and a Wind screen.
 
 The square display builds on that with many more screen types: single, dual and quad value screens, graphs, compass, position, a full wind instrument, AIS, anchor alarm and, on the NMEA 2000 version, attitude (heel and pitch).
 

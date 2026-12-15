@@ -53,6 +53,8 @@ float get_live_sensor_value(int index);
 float get_live_value_by_path(const String& path);
 uint32_t get_sensor_age_ms_by_path(const String& path);
 float get_fresh_value_by_path(const String& path, uint32_t max_age_ms);
+// True if the path sends text (e.g. navigation.state); text "" when it's stale
+bool get_live_text_by_path(const String& path, String& text);
 void set_sensor_value(int index, float value);
 
 // By-path lookups for extended display types (gauge+number, etc.)
