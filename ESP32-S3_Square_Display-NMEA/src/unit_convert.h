@@ -34,12 +34,6 @@ float convert_unit(float si_value, const String& si_unit, const String& path, St
 // Convenience: convert speed (m/s) → display speed for selected system
 float convert_speed(float ms);
 
-// Get the number of decimal places for displaying a value, based on its
-// description string (from n2k_field_label()).  Returns 0, 1, or 2.
-uint8_t get_display_decimals(const char* description);
-
-// Format a display value into buf using the correct decimal places.
-void format_display_value(char* buf, size_t len, float value, const char* description);
 const char* speed_unit_label();
 
 // Convenience: convert angle (rad) → degrees (same for all systems)

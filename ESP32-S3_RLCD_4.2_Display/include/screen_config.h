@@ -35,7 +35,8 @@ typedef enum {
     DISPLAY_TYPE_GRAPH    = 3,
     DISPLAY_TYPE_COMPASS  = 4,
     DISPLAY_TYPE_POSITION = 5,
-    DISPLAY_TYPE_GAUGE    = 6
+    DISPLAY_TYPE_GAUGE    = 6,
+    DISPLAY_TYPE_WIND     = 7
 } RlcdDisplayType;
 
 // ─── Font sizes (custom Inter fonts + Montserrat for small UI text) ────────
@@ -162,6 +163,10 @@ typedef struct {
     int16_t  gauge_alert_high;   // alert zone start (high end, e.g. 6000)
     uint8_t  gauge_alert_flash;  // 1 = flash display when value enters alert zone
     uint8_t  gauge_alert_buzzer; // 1 = buzzer when value enters alert zone
+
+    // Wind (1.1.7). Added at the end so screens saved by older versions still load.
+    char     wind_bl_path[128];   // bottom-left field: empty = true wind speed
+    char     wind_br_path[128];   // bottom-right field: empty = true wind direction
 
 } __attribute__((packed)) RlcdScreenConfig;
 

@@ -36,9 +36,12 @@ bool no_data_since(uint32_t last_ms);
 // Get a stored value by its SignalK path, or NAN if not received yet or
 // nothing has arrived for data_timeout_sec
 float get_sensor_value_by_path(const String& path);
+float get_sensor_value_fresh(const String& path, uint32_t max_age_ms);   // NAN if older
 
 // Get SignalK metadata (units, description) for a path
 String get_sensor_unit_by_path(const String& path);
+bool get_sensor_text_by_path(const String& path, String& text);   // text values ("motoring")
+bool wind_angle_text(const String& path, String& text);           // "45° P" / "45° S"
 String get_sensor_description_by_path(const String& path);
 
 // Collect all SignalK paths needed by a single screen (0-based index)
@@ -54,6 +57,8 @@ void enable_signalk(const char* server_ip, uint16_t server_port);
 void disable_signalk();
 
 // Rebuild and resend subscriptions after config change
+// After screens are saved: fetch metadata (units, names) again, from the Signal K task
+void request_metadata_refresh();
 void refresh_signalk_subscriptions();
 
 // Subscribe only to the active screen's paths (+ background graph screens)

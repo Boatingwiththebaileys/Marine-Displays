@@ -13,6 +13,7 @@
 // or out of date shows "--". Shared by the Signal K and NMEA 2000 firmware.
 
 #include "psram_alloc.h"
+#include "value_format.h"
 #include "wind_display.h"
 #include "ui.h"
 #include "screen_config_c_api.h"
@@ -655,8 +656,7 @@ void wind_display_update_field(int n, int side, int use_default,
             calc = s.twd_calc && ok(s.twd_deg);
         }
     } else {
-        if (isnan(value)) strcpy(vbuf, "--");
-        else snprintf(vbuf, sizeof(vbuf), "%.1f", value);
+        format_reading(vbuf, sizeof(vbuf), value, unit);
         u = unit ? unit : "";
         d = description ? description : "";
     }

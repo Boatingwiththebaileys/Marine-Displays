@@ -1,4 +1,5 @@
 #include "psram_alloc.h"
+#include "value_format.h"
 #include "compass_display.h"
 #include "ui.h"
 #include "screen_config_c_api.h"
@@ -372,8 +373,7 @@ void compass_display_update(int n, float heading_deg, int heading_true) {
 void compass_display_update_bl(int n, float value, const char* unit, const char* description) {
     if (n < 0 || n >= NUM_SCREENS || !c_bl_val[n]) return;
     char buf[64];
-    if (isnan(value)) snprintf(buf, sizeof(buf), "---");
-    else              snprintf(buf, sizeof(buf), "%.1f", value);
+    format_reading(buf, sizeof(buf), value, unit);   // "--" when no data
     lv_label_set_text(c_bl_val[n],  buf);
     lv_label_set_text(c_bl_unit[n], unit        ? unit        : "");
     lv_label_set_text(c_bl_desc[n], description ? description : "");
@@ -382,8 +382,7 @@ void compass_display_update_bl(int n, float value, const char* unit, const char*
 void compass_display_update_br(int n, float value, const char* unit, const char* description) {
     if (n < 0 || n >= NUM_SCREENS || !c_br_val[n]) return;
     char buf[64];
-    if (isnan(value)) snprintf(buf, sizeof(buf), "---");
-    else              snprintf(buf, sizeof(buf), "%.1f", value);
+    format_reading(buf, sizeof(buf), value, unit);   // "--" when no data
     lv_label_set_text(c_br_val[n],  buf);
     lv_label_set_text(c_br_unit[n], unit        ? unit        : "");
     lv_label_set_text(c_br_desc[n], description ? description : "");

@@ -871,7 +871,7 @@ void handle_gauges_screen() {
     int curDt = screen_configs[s].display_type;
     html += "<div style='margin-bottom:8px;'><label>Display Type: <select name='dtype_" + String(s) + "' onchange='toggleGaugeConfig(" + String(s) + ")'>";
     html += "<option value='0'"; if (curDt == 0) html += " selected"; html += ">Gauge</option>";
-    html += "<option value='4'"; if (curDt == 4) html += " selected"; html += ">Gauge + Number</option>";
+    html += "<option value='4'"; if (curDt == 4) html += " selected"; html += ">Gauge + Value</option>";
     html += "</select></label></div>";
 
     // Gauge+Number config section

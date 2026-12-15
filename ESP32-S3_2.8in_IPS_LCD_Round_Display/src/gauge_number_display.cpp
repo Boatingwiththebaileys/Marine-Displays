@@ -1,4 +1,5 @@
 #include "gauge_number_display.h"
+#include "value_format.h"
 #include "screen_config_c_api.h"
 #include "ui.h"
 #include <Arduino.h>
@@ -155,8 +156,7 @@ void gauge_number_display_update_center(int screen_num, float value, const char*
     
     // Format value text
     char text[64];
-    if (isnan(value)) strcpy(text, "--");     // no data
-    else snprintf(text, sizeof(text), "%.1f", value);
+    format_reading(text, sizeof(text), value, unit);   // "--" when no data
     
     // Only update if changed
     bool needs_update = false;

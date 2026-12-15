@@ -11,8 +11,8 @@ It features:
 - Global or Per Screen buzzer
 - WebUI driven
 - Touch and non Touch options
-- Number display with different display options, Single large display, Dual screen, Quad Screen
-- Guage with added number display (Wind instrument style)
+- Single Value, Dual Value and Quad Value screens
+- Gauge + Value (wind instrument style)
 - Graph display with the option for an additional data source & data retained while device is powered
 - Navigation Display with heading & Dual data feilds
 - Position and Time display

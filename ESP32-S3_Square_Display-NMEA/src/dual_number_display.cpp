@@ -1,4 +1,5 @@
 #include "psram_alloc.h"
+#include "value_format.h"
 #include "dual_number_display.h"
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
@@ -227,9 +228,7 @@ static void dual_apply(int screen_num, int half, const char* text, bool is_text,
 
 static void dual_update_number(int screen_num, int half, float value, const char* unit, const char* description) {
     char text[64];
-    if (isnan(value)) strcpy(text, "--");     // no data
-    else if (format_if_percent(text, sizeof(text), value, unit)) {}
-    else              format_display_value(text, sizeof(text), value, description);
+    format_reading(text, sizeof(text), value, unit);   // "--" when no data
     dual_apply(screen_num, half, text, false, unit, description);
 }
 

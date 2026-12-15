@@ -1,4 +1,5 @@
 #include "psram_alloc.h"
+#include "value_format.h"
 #include "quad_number_display.h"
 #include "screen_config_c_api.h"
 #include "unit_convert.h"
@@ -345,9 +346,7 @@ static void quad_apply(int screen_num, int q, const char* text, bool is_text,
 
 static void quad_update_number(int screen_num, int q, float value, const char* unit, const char* description) {
     char value_text[64];
-    if (isnan(value)) strcpy(value_text, "--");     // no data
-    else if (format_if_percent(value_text, sizeof(value_text), value, unit)) {}
-    else              format_display_value(value_text, sizeof(value_text), value, description);
+    format_reading(value_text, sizeof(value_text), value, unit);   // "--" when no data
     quad_apply(screen_num, q, value_text, false, unit, description);
 }
 

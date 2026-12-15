@@ -18,6 +18,7 @@
 #include <WebSocketsClient.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <math.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <esp_heap_caps.h>
@@ -76,6 +77,7 @@ volatile uint32_t g_sk_datetime_ms = 0;
 // Path-keyed value and metadata storage (all in PSRAM)
 static PsramMap<String, float>  sensor_values;
 static PsramMap<String, uint32_t> sensor_rx_ms;   // millis() when each path last arrived
+static PsramMap<String, String> sensor_text;      // text values, e.g. navigation.state "motoring"
 static PsramMap<String, String> sensor_units;
 static PsramMap<String, String> sensor_descriptions;
 
@@ -177,6 +179,19 @@ std::vector<String> get_signalk_paths_for_screen(int s) {
             break;
         case DISPLAY_TYPE_GAUGE:
             add(cfg.gauge_path);
+            break;
+        case DISPLAY_TYPE_WIND:
+            // Everything the Wind screen uses, including what it needs to work
+            // out true wind when the network only sends apparent wind
+            for (const char* w : {"environment.wind.angleApparent", "environment.wind.speedApparent",
+                                  "environment.wind.angleTrueWater", "environment.wind.speedTrue",
+                                  "environment.wind.directionTrue", "navigation.headingTrue",
+                                  "navigation.headingMagnetic", "navigation.magneticVariation",
+                                  "navigation.speedThroughWater", "navigation.speedOverGround",
+                                  "navigation.courseOverGroundTrue"})
+                add(w);
+            add(cfg.wind_bl_path);
+            add(cfg.wind_br_path);
             break;
     }
     return paths;
@@ -283,6 +298,60 @@ float get_sensor_value_by_path(const String& path) {
     return NAN;
 }
 
+// Text for a path, when it's a text value (e.g. "motoring"). False if it
+// isn't one, or nothing has arrived for the No data after time.
+bool get_sensor_text_by_path(const String& path, String& text) {
+    if (path.length() == 0) return false;
+    bool found = false;
+    uint32_t rx = 0;
+    if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_text.find(path);
+        if (it != sensor_text.end()) {
+            text = it->second;
+            found = true;
+            auto rt = sensor_rx_ms.find(path);
+            rx = (rt != sensor_rx_ms.end()) ? rt->second : 0;
+        }
+        xSemaphoreGive(sensor_mutex);
+    }
+    return found && !no_data_since(rx);
+}
+
+// Wind angles off the bow as "45° P" / "45° S" ("0°" / "180°" dead ahead or
+// astern), as on the 4" Square. False if the path isn't one, or has no data.
+bool wind_angle_text(const String& path, String& text) {
+    if (path != "environment.wind.angleApparent" && path != "environment.wind.angleTrueWater" &&
+        path != "environment.wind.angleTrueGround") return false;
+    float rad = get_sensor_value_by_path(path);
+    if (isnan(rad)) return false;
+    float a = fmodf(rad * 180.0f / (float)M_PI, 360.0f);
+    if (a < 0) a += 360.0f;
+    if (a > 180.0f) a -= 360.0f;                    // -180..180, port negative
+    int v = (int)lroundf(fabsf(a));
+    char b[16];
+    if (v == 0 || v == 180) snprintf(b, sizeof(b), "%d\xc2\xb0", v);
+    else snprintf(b, sizeof(b), "%d\xc2\xb0 %s", v, a > 0 ? "S" : "P");
+    text = b;
+    return true;
+}
+
+// Value only if it arrived within max_age_ms (NAN otherwise). The Wind screen
+// uses 5 seconds, as on the 4" Square: old wind readings are misleading.
+float get_sensor_value_fresh(const String& path, uint32_t max_age_ms) {
+    if (path.length() == 0) return NAN;
+    float val = NAN;
+    uint32_t rx = 0;
+    if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+        auto it = sensor_values.find(path);
+        if (it != sensor_values.end()) val = it->second;
+        auto rt = sensor_rx_ms.find(path);
+        rx = (rt != sensor_rx_ms.end()) ? rt->second : 0;
+        xSemaphoreGive(sensor_mutex);
+    }
+    if (rx == 0 || millis() - rx > max_age_ms) return NAN;
+    return val;
+}
+
 String get_sensor_unit_by_path(const String& path) {
     if (path.length() == 0) return "";
     if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
@@ -343,6 +412,11 @@ static void fetch_metadata_for_path(const String& path) {
     }
     http.end();
 }
+
+// Set when screens are saved: the Signal K task fetches metadata again (units
+// and names) for the new paths, a moment later so several saves only fetch once.
+static volatile bool meta_refresh_pending = false;
+static volatile unsigned long meta_refresh_at = 0;
 
 static void fetch_all_metadata() {
     std::vector<String> all = get_all_signalk_paths();
@@ -419,6 +493,18 @@ static void wsEvent(WStype_t type, uint8_t* payload, size_t length) {
                     continue;
                 }
 
+                // Text values (e.g. navigation.state "motoring") are kept as text
+                if (val["value"].is<const char*>()) {
+                    const char* sv = val["value"].as<const char*>();
+                    if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
+                        sensor_text[String(path)] = String(sv ? sv : "");
+                        sensor_rx_ms[String(path)] = millis();
+                        xSemaphoreGive(sensor_mutex);
+                    }
+                    continue;
+                }
+                if (!val["value"].is<float>()) continue;   // null or an object: not a reading
+
                 // Numeric values → store by path
                 float value = val["value"].as<float>();
                 if (sensor_mutex && xSemaphoreTake(sensor_mutex, pdMS_TO_TICKS(50))) {
@@ -470,6 +556,14 @@ static void signalk_task(void* parameter) {
         flush_outgoing();
 
         unsigned long now = millis();
+
+        // Screens were saved: fetch metadata for their paths (runs here, not
+        // in the web page handler, so the page doesn't wait on the requests)
+        if (meta_refresh_pending && ws_client.isConnected() && (long)(now - meta_refresh_at) >= 0) {
+            meta_refresh_pending = false;
+            fetch_all_metadata();
+            now = millis();
+        }
 
         if (ws_client.isConnected()) {
             if (now - last_message_time >= PING_INTERVAL_MS) {
@@ -567,4 +661,10 @@ void refresh_signalk_subscriptions() {
     out += "]}";
     enqueue_outgoing(out);
     Serial.printf("[SK] Refreshed subscriptions (%d paths)\n", (int)paths.size());
+}
+
+void request_metadata_refresh() {
+    // New paths need their units and names; Display Names may have changed too
+    meta_refresh_at = millis() + 2000;
+    meta_refresh_pending = true;
 }

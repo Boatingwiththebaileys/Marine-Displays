@@ -12,10 +12,10 @@ It features:
 - Global or Per Screen buzzer
 - WebUI driven
 - Touch and non Touch options
-- Number display with different display options, Single large display, Dual screen, Quad Screen
+- Single Value, Dual Value and Quad Value screens
 - Anchor watch display
 - Custom per-screen display labels (override the default field description shown on screen)
-- Dual Gauge, Guage with added number display (Wind instrument style)
+- Dual Gauge, Gauge + Value (wind instrument style)
 - Graph display with the option for an additional data source & data retained while device is powered
 - Navigation Display with heading & Dual data fields
 - Position and Time display

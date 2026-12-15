@@ -523,6 +523,7 @@ static void handle_save_device() {
     save_preferences();
     audio_alert_set_volume(alert_volume);
     refresh_signalk_subscriptions();
+    request_metadata_refresh();
     config_server.sendHeader("Location", "/device", true);
     config_server.send(302, "text/plain", "");
 }
@@ -575,8 +576,8 @@ static void handle_screens_page() {
             "var c=document.getElementById('screen-content');c.innerHTML='<p style=\"text-align:center;color:#888;padding:40px 0\">Loading...</p>';"            "fetch('/set-screen?screen='+i).catch(()=>{});"            "fetch('/screens/tab?s='+i).then(r=>r.text()).then(h=>{c.innerHTML=h;toggleType(i);}).catch(e=>{c.innerHTML='<p style=\"color:red\">Error: '+e+'</p>';});}";
     html += "function toggleType(s){"
             "var sel=document.getElementById('dt_'+s);if(!sel)return;"
-            "var ids=['numberconfig','dualconfig','quadconfig','graphconfig','compassconfig','positionconfig','gaugeconfig'];"
-            "var map={'0':['numberconfig'],'1':['dualconfig'],'2':['quadconfig'],'3':['graphconfig'],'4':['compassconfig'],'5':['positionconfig'],'6':['gaugeconfig']};"
+            "var ids=['numberconfig','dualconfig','quadconfig','graphconfig','compassconfig','positionconfig','gaugeconfig','windconfig'];"
+            "var map={'0':['numberconfig'],'1':['dualconfig'],'2':['quadconfig'],'3':['graphconfig'],'4':['compassconfig'],'5':['positionconfig'],'6':['gaugeconfig'],'7':['windconfig']};"
             "var show=map[sel.value]||[];"
             "ids.forEach(d=>{var el=document.getElementById(d+'_'+s);if(el)el.style.display=show.indexOf(d)>=0?'block':'none';});}";
     html += "function ajaxSave(){"
@@ -613,19 +614,24 @@ static void handle_screens_tab() {
     // Display type dropdown
     html += "<div class='form-row'><label>Display Type:</label>";
     html += "<select name='dt_" + String(s) + "' id='dt_" + String(s) + "' onchange='toggleType(" + String(s) + ")'>";
-    const char* dtNames[] = {"Number","Dual","Quad","Graph","Compass","Position","Gauge"};
-    for (int dt = 0; dt < 7; dt++) {
-        html += "<option value='" + String(dt) + "'";
-        if (cfg.display_type == dt) html += " selected";
-        html += ">" + String(dtNames[dt]) + "</option>";
+    // Same names and order as the 4" Square (the values are this display's own)
+    const struct { int dt; const char* name; } dtList[] = {
+        {DISPLAY_TYPE_GAUGE, "Gauge"}, {DISPLAY_TYPE_NUMBER, "Single Value"},
+        {DISPLAY_TYPE_DUAL, "Dual Value"}, {DISPLAY_TYPE_QUAD, "Quad Value"},
+        {DISPLAY_TYPE_GRAPH, "Graph"}, {DISPLAY_TYPE_COMPASS, "Compass"},
+        {DISPLAY_TYPE_POSITION, "Position"}, {DISPLAY_TYPE_WIND, "Wind"},
+    };
+    for (const auto& d : dtList) {
+        html += "<option value='" + String(d.dt) + "'";
+        if (cfg.display_type == d.dt) html += " selected";
+        html += ">" + String(d.name) + "</option>";
     }
     html += "</select></div>";
 
     // ── Number ───────────────────────────────────────────────────────
     html += "<div id='numberconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_NUMBER ? "block" : "none") + "'>";
-    html += "<h4>Number Display</h4>";
+    html += "<h4>Single Value</h4>";
     html += "<div class='form-row'><label>SignalK Path:</label><input name='num_path_" + String(s) + "' type='text' value='" + String(cfg.number_path) + "'></div>";
-    html += "<div class='form-row'><label>Label:</label><input name='num_label_" + String(s) + "' type='text' value='" + String(cfg.number_label) + "' style='width:30%'></div>";
     html += "<div class='form-row'><label>Font Size:</label><select name='num_font_" + String(s) + "'>";
     const char* fnNames[] = {"Small (48pt)","Medium (72pt)","Large (96pt)","XL (120pt)","XXL (144pt)"};
     for (int f = 2; f < 5; f++) {
@@ -640,10 +646,9 @@ static void handle_screens_tab() {
     html += "<div class='form-row'><label>Buzzer on alert:</label><input name='num_alert_buzzer_" + String(s) + "' type='checkbox' value='1'" + String(cfg.number_alert_buzzer ? " checked" : "") + "></div>";
     html += "</div>";
     html += "<div id='dualconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_DUAL ? "block" : "none") + "'>";
-    html += "<h4>Dual Display</h4>";
+    html += "<h4>Dual Value</h4>";
     html += "<h5>Top</h5>";
     html += "<div class='form-row'><label>SignalK Path:</label><input name='dual_top_path_" + String(s) + "' type='text' value='" + String(cfg.dual_top_path) + "'></div>";
-    html += "<div class='form-row'><label>Label:</label><input name='dual_top_label_" + String(s) + "' type='text' value='" + String(cfg.dual_top_label) + "' style='width:30%'></div>";
     html += "<div class='form-row'><label>Font Size:</label><select name='dual_top_font_" + String(s) + "'>";
     for (int f = 0; f < 3; f++) {
         html += "<option value='" + String(f) + "'";
@@ -657,7 +662,6 @@ static void handle_screens_tab() {
     html += "<div class='form-row'><label>Buzzer on alert:</label><input name='dual_top_alert_buzzer_" + String(s) + "' type='checkbox' value='1'" + String(cfg.dual_top_alert_buzzer ? " checked" : "") + "></div>";
     html += "<h5>Bottom</h5>";
     html += "<div class='form-row'><label>SignalK Path:</label><input name='dual_bot_path_" + String(s) + "' type='text' value='" + String(cfg.dual_bottom_path) + "'></div>";
-    html += "<div class='form-row'><label>Label:</label><input name='dual_bot_label_" + String(s) + "' type='text' value='" + String(cfg.dual_bottom_label) + "' style='width:30%'></div>";
     html += "<div class='form-row'><label>Font Size:</label><select name='dual_bot_font_" + String(s) + "'>";
     for (int f = 0; f < 3; f++) {
         html += "<option value='" + String(f) + "'";
@@ -673,11 +677,10 @@ static void handle_screens_tab() {
 
     // ── Quad ─────────────────────────────────────────────────────────
     html += "<div id='quadconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_QUAD ? "block" : "none") + "'>";
-    html += "<h4>Quad Display</h4>";
+    html += "<h4>Quad Value</h4>";
     const char* qLabels[] = {"Top-Left","Top-Right","Bottom-Left","Bottom-Right"};
     const char* qPrefixes[] = {"quad_tl","quad_tr","quad_bl","quad_br"};
     const char* qPaths[] = {cfg.quad_tl_path, cfg.quad_tr_path, cfg.quad_bl_path, cfg.quad_br_path};
-    const char* qLbls[] = {cfg.quad_tl_label, cfg.quad_tr_label, cfg.quad_bl_label, cfg.quad_br_label};
     uint8_t qFonts[] = {cfg.quad_tl_font_size, cfg.quad_tr_font_size, cfg.quad_bl_font_size, cfg.quad_br_font_size};
     int16_t qAlertLow[] = {cfg.quad_tl_alert_low, cfg.quad_tr_alert_low, cfg.quad_bl_alert_low, cfg.quad_br_alert_low};
     int16_t qAlertHigh[] = {cfg.quad_tl_alert_high, cfg.quad_tr_alert_high, cfg.quad_bl_alert_high, cfg.quad_br_alert_high};
@@ -686,7 +689,6 @@ static void handle_screens_tab() {
     for (int q = 0; q < 4; q++) {
         html += "<h5>" + String(qLabels[q]) + "</h5>";
         html += "<div class='form-row'><label>SignalK Path:</label><input name='" + String(qPrefixes[q]) + "_path_" + String(s) + "' type='text' value='" + String(qPaths[q]) + "'></div>";
-        html += "<div class='form-row'><label>Label:</label><input name='" + String(qPrefixes[q]) + "_label_" + String(s) + "' type='text' value='" + String(qLbls[q]) + "' style='width:30%'></div>";
         html += "<div class='form-row'><label>Font Size:</label><select name='" + String(qPrefixes[q]) + "_font_" + String(s) + "'>";
         for (int f = 0; f < 2; f++) {
             html += "<option value='" + String(f) + "'";
@@ -703,8 +705,9 @@ static void handle_screens_tab() {
 
     // ── Graph ────────────────────────────────────────────────────────
     html += "<div id='graphconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_GRAPH ? "block" : "none") + "'>";
-    html += "<h4>Graph Display</h4>";
+    html += "<h4>Graph</h4>";
     html += "<div class='form-row'><label>SignalK Path 1:</label><input name='graph_p1_" + String(s) + "' type='text' value='" + String(cfg.graph_path_1) + "'></div>";
+    html += "<div class='form-row'><label>SignalK Path 2 (optional):</label><input name='graph_p2_" + String(s) + "' type='text' value='" + String(cfg.graph_path_2) + "' placeholder='Drawn as a dotted line'></div>";
     html += "<div class='form-row'><label>Chart Type:</label><select name='graph_type_" + String(s) + "'>";
     html += "<option value='0'" + String(cfg.graph_chart_type == 0 ? " selected" : "") + ">Line</option>";
     html += "<option value='1'" + String(cfg.graph_chart_type == 1 ? " selected" : "") + ">Bar</option>";
@@ -732,14 +735,20 @@ static void handle_screens_tab() {
     html += "> True</label></div>";
     html += "<h5>Extra Data Fields</h5>";
     html += "<div class='form-row'><label>Bottom-Left:</label><input name='compass_bl_" + String(s) + "' type='text' value='" + String(cfg.compass_bl_path) + "'></div>";
-    html += "<div class='form-row'><label>BL Label:</label><input name='compass_bl_label_" + String(s) + "' type='text' value='" + String(cfg.compass_bl_label) + "' style='width:30%'></div>";
     html += "<div class='form-row'><label>Bottom-Right:</label><input name='compass_br_" + String(s) + "' type='text' value='" + String(cfg.compass_br_path) + "'></div>";
-    html += "<div class='form-row'><label>BR Label:</label><input name='compass_br_label_" + String(s) + "' type='text' value='" + String(cfg.compass_br_label) + "' style='width:30%'></div>";
+    html += "</div>";
+
+    // ── Wind ─────────────────────────────────────────────────────────
+    html += "<div id='windconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_WIND ? "block" : "none") + "'>";
+    html += "<h4>Wind</h4>";
+    html += "<p style='font-size:13px;color:#666'>Apparent and true wind on one dial, with apparent wind speed in the middle and the wind angles at the top. True wind is worked out from apparent wind and boat speed if your network doesn't send it. Leave the bottom fields blank for true wind speed and direction, or enter a Signal K path to show something else.</p>";
+    html += "<div class='form-row'><label>Bottom-Left:</label><input name='wind_bl_" + String(s) + "' type='text' value='" + String(cfg.wind_bl_path) + "' placeholder='True wind speed'></div>";
+    html += "<div class='form-row'><label>Bottom-Right:</label><input name='wind_br_" + String(s) + "' type='text' value='" + String(cfg.wind_br_path) + "' placeholder='True wind direction'></div>";
     html += "</div>";
 
     // ── Position ─────────────────────────────────────────────────────
     html += "<div id='positionconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_POSITION ? "block" : "none") + "'>";
-    html += "<h4>Position Display</h4>";
+    html += "<h4>Position</h4>";
     html += "<div class='form-row'><label>Format:</label><select name='pos_fmt_" + String(s) + "'>";
     const char* pfNames[] = {"Decimal Degrees","DMS","Decimal Minutes"};
     for (int p = 0; p < 3; p++) {
@@ -754,7 +763,6 @@ static void handle_screens_tab() {
     html += "<div id='gaugeconfig_" + String(s) + "' style='display:" + String(cfg.display_type == DISPLAY_TYPE_GAUGE ? "block" : "none") + "'>";
     html += "<h4>Gauge</h4>";
     html += "<div class='form-row'><label>SignalK Path:</label><input name='gauge_path_" + String(s) + "' type='text' value='" + String(cfg.gauge_path) + "'></div>";
-    html += "<div class='form-row'><label>Label:</label><input name='gauge_label_" + String(s) + "' type='text' value='" + String(cfg.gauge_label) + "' style='width:30%'></div>";
     html += "<div class='form-row'><label>Style:</label><select name='gauge_style_" + String(s) + "'>";
     const char* gsNames[] = {"Radial","Bar"};
     for (int g = 0; g < 2; g++) {
@@ -805,7 +813,9 @@ static void handle_save_screens() {
 
     // Number
     copyStr(arg("num_path_" + String(s)), cfg.number_path, sizeof(cfg.number_path));
-    copyStr(arg("num_label_" + String(s)), cfg.number_label, sizeof(cfg.number_label));
+    // Labels come from Signal K (Display Name, else Description), like the
+    // other Signal K displays; the old per-value labels are cleared on save.
+    cfg.number_label[0] = '\0';
     cfg.number_font_size = arg("num_font_" + String(s)).toInt();
     cfg.number_alert_low = parseAlert("num_alert_low_" + String(s));
     cfg.number_alert_high = parseAlert("num_alert_high_" + String(s));
@@ -814,14 +824,14 @@ static void handle_save_screens() {
 
     // Dual
     copyStr(arg("dual_top_path_" + String(s)), cfg.dual_top_path, sizeof(cfg.dual_top_path));
-    copyStr(arg("dual_top_label_" + String(s)), cfg.dual_top_label, sizeof(cfg.dual_top_label));
+    cfg.dual_top_label[0] = '\0';
     cfg.dual_top_font_size = arg("dual_top_font_" + String(s)).toInt();
     cfg.dual_top_alert_low = parseAlert("dual_top_alert_low_" + String(s));
     cfg.dual_top_alert_high = parseAlert("dual_top_alert_high_" + String(s));
     cfg.dual_top_alert_flash = config_server.hasArg("dual_top_alert_flash_" + String(s)) ? 1 : 0;
     cfg.dual_top_alert_buzzer = config_server.hasArg("dual_top_alert_buzzer_" + String(s)) ? 1 : 0;
     copyStr(arg("dual_bot_path_" + String(s)), cfg.dual_bottom_path, sizeof(cfg.dual_bottom_path));
-    copyStr(arg("dual_bot_label_" + String(s)), cfg.dual_bottom_label, sizeof(cfg.dual_bottom_label));
+    cfg.dual_bottom_label[0] = '\0';
     cfg.dual_bottom_font_size = arg("dual_bot_font_" + String(s)).toInt();
     cfg.dual_bot_alert_low = parseAlert("dual_bot_alert_low_" + String(s));
     cfg.dual_bot_alert_high = parseAlert("dual_bot_alert_high_" + String(s));
@@ -838,10 +848,9 @@ static void handle_save_screens() {
     uint8_t* qAlertFlash[] = {&cfg.quad_tl_alert_flash, &cfg.quad_tr_alert_flash, &cfg.quad_bl_alert_flash, &cfg.quad_br_alert_flash};
     uint8_t* qAlertBuzzer[] = {&cfg.quad_tl_alert_buzzer, &cfg.quad_tr_alert_buzzer, &cfg.quad_bl_alert_buzzer, &cfg.quad_br_alert_buzzer};
     size_t pathSz[] = {sizeof(cfg.quad_tl_path), sizeof(cfg.quad_tr_path), sizeof(cfg.quad_bl_path), sizeof(cfg.quad_br_path)};
-    size_t lblSz[] = {sizeof(cfg.quad_tl_label), sizeof(cfg.quad_tr_label), sizeof(cfg.quad_bl_label), sizeof(cfg.quad_br_label)};
     for (int q = 0; q < 4; q++) {
         copyStr(arg(String(qp[q]) + "_path_" + String(s)), qPaths[q], pathSz[q]);
-        copyStr(arg(String(qp[q]) + "_label_" + String(s)), qLabels[q], lblSz[q]);
+        qLabels[q][0] = '\0';
         *qFonts[q] = arg(String(qp[q]) + "_font_" + String(s)).toInt();
         *qAlertLow[q] = parseAlert(String(qp[q]) + "_alert_low_" + String(s));
         *qAlertHigh[q] = parseAlert(String(qp[q]) + "_alert_high_" + String(s));
@@ -858,16 +867,20 @@ static void handle_save_screens() {
     // Compass
     copyStr(arg("compass_src_" + String(s)), cfg.compass_path, sizeof(cfg.compass_path));
     copyStr(arg("compass_bl_" + String(s)), cfg.compass_bl_path, sizeof(cfg.compass_bl_path));
-    copyStr(arg("compass_bl_label_" + String(s)), cfg.compass_bl_label, sizeof(cfg.compass_bl_label));
+    cfg.compass_bl_label[0] = '\0';
     copyStr(arg("compass_br_" + String(s)), cfg.compass_br_path, sizeof(cfg.compass_br_path));
-    copyStr(arg("compass_br_label_" + String(s)), cfg.compass_br_label, sizeof(cfg.compass_br_label));
+    cfg.compass_br_label[0] = '\0';
+
+    // Wind
+    copyStr(arg("wind_bl_" + String(s)), cfg.wind_bl_path, sizeof(cfg.wind_bl_path));
+    copyStr(arg("wind_br_" + String(s)), cfg.wind_br_path, sizeof(cfg.wind_br_path));
 
     // Position
     cfg.pos_format = arg("pos_fmt_" + String(s)).toInt();
 
     // Gauge
     copyStr(arg("gauge_path_" + String(s)), cfg.gauge_path, sizeof(cfg.gauge_path));
-    copyStr(arg("gauge_label_" + String(s)), cfg.gauge_label, sizeof(cfg.gauge_label));
+    cfg.gauge_label[0] = '\0';
     cfg.gauge_style = arg("gauge_style_" + String(s)).toInt();
     cfg.gauge_min = arg("gauge_min_" + String(s)).toInt();
     cfg.gauge_max = arg("gauge_max_" + String(s)).toInt();
@@ -881,6 +894,7 @@ static void handle_save_screens() {
     set_current_screen(s);
     // Update SignalK subscriptions to match new config
     refresh_signalk_subscriptions();
+    request_metadata_refresh();
     Serial.printf("[SAVE] Screen %d saved (type=%d)\n", s, cfg.display_type);
     config_server.send(200, "application/json", "{\"ok\":true,\"screen\":" + String(s) + "}");
 }

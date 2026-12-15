@@ -1,4 +1,5 @@
 #include "psram_alloc.h"
+#include "value_format.h"
 #include "number_display.h"
 #include "ui.h"
 #include "screen_config_c_api.h"
@@ -188,19 +189,7 @@ void number_display_update(int screen_num, float value, const char* unit, const 
     if (!number_labels[screen_num]) return;
 
     char buf[32];
-    if (isnan(value)) {
-        strcpy(buf, "--");          // no data
-    } else if (format_if_percent(buf, sizeof(buf), value, unit)) {
-        // whole percent
-    } else {
-        if (value >= 1000.0f || value <= -1000.0f) {
-            snprintf(buf, sizeof(buf), "%.0f", value);  // No decimals for large numbers
-        } else if (value >= 100.0f || value <= -100.0f) {
-            snprintf(buf, sizeof(buf), "%.1f", value);  // 1 decimal
-        } else {
-            snprintf(buf, sizeof(buf), "%.2f", value);  // 2 decimals
-        }
-    }
+    format_reading(buf, sizeof(buf), value, unit);   // "--" when no data
     number_display_apply(screen_num, buf, false, unit, description);
 }
 

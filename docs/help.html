@@ -153,6 +153,7 @@
     <p>The firmware also works on the <b>non-touch</b> versions of these boards (for example the Waveshare ESP32-S3-LCD-4). Choose screens from the web page or use <b>Auto-scroll</b>, as on the RLCD.</p>
     <h3>4.2" RLCD</h3>
     <p>The RLCD has no touchscreen. Choose which screen it shows from the <b>Screens</b> buttons on its web page, or turn on <b>Auto-scroll</b> to cycle through them.</p>
+    <p>Each value has its name on the left and its unit on the right above a thin line, with the reading below. Long readings drop to a smaller font so they always fit. Only the parts of the screen that change are redrawn.</p>
     <div class="tip"><b>Tip</b>Auto-scroll (5–60 seconds) turns a single display into a rotating dashboard, which is handy where nobody can reach the screen.</div>
   </section>
 
@@ -183,18 +184,18 @@
       <tr><td>Gauge + Value</td><td>Gauge with a large value in the middle (wind-instrument style). On the 4" Square, tick <b>Show Bottom Gauge</b> to add the bottom needle too</td><td>✓</td><td>✓</td><td></td></tr>
       <tr><td>Single Value</td><td>One big value with low/high alarms</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Dual Value / Quad Value</td><td>Two or four values on one screen</td><td>✓</td><td></td><td>✓</td></tr>
-      <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td></td><td></td></tr>
-      <tr><td>Graph</td><td>Line or bar chart of the last 10 seconds to 30 minutes (30 seconds to 30 minutes on the RLCD), with the time span shown under the chart. The 4" Square can add a second value</td><td>✓</td><td></td><td>✓</td></tr>
+      <tr><td>Wind</td><td>Apparent and true wind on one dial (see <a href="#wind">Wind screen</a>)</td><td>✓</td><td></td><td>✓</td></tr>
+      <tr><td>Graph</td><td>Line or bar chart of the last 10 seconds to 30 minutes (30 seconds to 30 minutes on the RLCD), with the time span shown under the chart. A second value can be added: on the 4" Square it's drawn in its own colour, on the RLCD as a dotted line, with both readings shown above the chart</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Compass</td><td>Heading, with extra data fields</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>Position</td><td>Latitude/longitude and time</td><td>✓</td><td></td><td>✓</td></tr>
       <tr><td>AIS</td><td>AIS radar of up to 50 nearby vessels, keeping the nearest. Tap <b>+</b> (bottom right) to zoom in and <b>−</b> to zoom out; the new range is saved when you leave the screen and shows on the configuration page</td><td>✓</td><td></td><td></td></tr>
       <tr><td>Anchor Alarm</td><td>Anchor watch with alarm radius</td><td>✓</td><td></td><td></td></tr>
       <tr><td>Attitude</td><td>Heel and pitch (NMEA 2000 display)</td><td>✓</td><td></td><td></td></tr>
     </table></div>
-    <p class="small">On the Round displays Gauge + Value is called Gauge + Number, and on the RLCD the value screens are called Number, Dual and Quad.</p>
     <h3>Single, Dual and Quad Value screens</h3>
     <ul>
-      <li>Values are converted to the units chosen in <a href="#device">Device Settings</a>. Percentages show as whole numbers, e.g. 56 %.</li>
+      <li>Values are converted to the units chosen in <a href="#device">Device Settings</a>.</li>
+      <li>The number of decimals depends on the unit, and is the same on every display: volts and inHg show two (12.65 V); degrees, percentages, RPM, PSI, mbar, litres and gallons show whole numbers (015°, 56 %); temperatures show one decimal below 40 (14.6 °C) and whole numbers above (82 °C); distances in nm, mi or km show two below 1 (0.05 nm) and one above; everything else, such as speed, depth, bar and amps, shows one (6.2 kn). Readings of 1000 or more show no decimals.</li>
       <li>They can also show <b>text</b> from Signal K, such as an engine's state ("running") or an autopilot mode. Long text drops to a smaller font so it fits, and is cut short with ".." if it still doesn't.</li>
       <li>The time and date can be shown: on Signal K use <code>navigation.datetime</code>; on NMEA 2000 choose <b>Time (UTC)</b> or <b>Date (UTC)</b>. They're shown in the time zone set in <a href="#device">Device Settings</a>.</li>
       <li>Wind angles show which side the wind is on, e.g. <b>45° P</b> or <b>45° S</b>.</li>
@@ -204,10 +205,9 @@
     <p>The small label above each value (e.g. "Depth" or "Engine RPM") is set in a different place depending on your display:</p>
     <ul>
       <li><b>4" Square, NMEA 2000:</b> type your own label in <b>Display Label (override)</b> next to the field on the configuration page. It's there for Single, Dual and Quad Value screens and the centre value of Gauge + Value. Leave it blank to use the field's name.</li>
-      <li><b>4.2" RLCD:</b> type it in the <b>Label</b> box next to each value. Leave it blank to use the name from Signal K (below).</li>
-      <li><b>4" Square (Signal K) and Round displays:</b> the label comes from your Signal K server, so every display and app using that path shows the same name. The display uses the path's <b>Display Name</b> if it has one, otherwise its <b>Description</b>. To set a Display Name, log in to the server's admin page as an admin and open <b>Data → Browser</b>. On Signal K Server 2.35 or later, click the pencil under the path, type the name and press Enter. On older servers, open <b>Data → Metadata</b>, find the path, click <b>Edit</b>, fill in <b>displayName</b> (use <b>Add Field</b> if it isn't listed) and click <b>Save</b>. Then restart your display, as it reads names when it connects to the server. Keep names short and leave out the units, which the display adds itself.</li>
+      <li><b>Signal K displays</b> (4" Square, 4.2" RLCD and Round): the label comes from your Signal K server, so every display and app using that path shows the same name. The display uses the path's <b>Display Name</b> if it has one, otherwise its <b>Description</b>. To set a Display Name, log in to the server's admin page as an admin and open <b>Data → Browser</b>. On Signal K Server 2.35 or later, click the pencil under the path, type the name and press Enter. On older servers, open <b>Data → Metadata</b>, find the path, click <b>Edit</b>, fill in <b>displayName</b> (use <b>Add Field</b> if it isn't listed) and click <b>Save</b>. Then restart your display so it picks up the new name. Keep names short and leave out the units, which the display adds itself.</li>
     </ul>
-    <h3 id="wind">Wind screen (4" Square)</h3>
+    <h3 id="wind">Wind screen (4" Square and 4.2" RLCD)</h3>
     <p>A full wind instrument on one screen, for both the Signal K and NMEA 2000 displays:</p>
     <ul>
       <li>A dial with an <b>A</b> pointer for apparent wind and a <b>T</b> pointer for true wind.</li>
@@ -215,6 +215,7 @@
       <li>Underneath: true wind speed (<b>TWS</b>) bottom-left and true wind direction (<b>TWD</b>, with M or T for magnetic or true) bottom-right.</li>
       <li>If your network doesn't send true wind, your display works it out from boat speed, heading and GPS, and shows a <b>calc</b> tag next to it.</li>
       <li><b>Drift</b> (the current) shows in the middle of the boat, with a teal arrow pointing the way the current is pushing you. If your network doesn't send set and drift, your display works them out from heading, speed through the water, and GPS speed and course over ground; it needs all four, or it shows --. The arrow is hidden below about 0.1 kn.</li>
+      <li><b>On the 4.2" RLCD</b> the screen is black and white: apparent wind is a solid pointer and true wind an outlined one, apparent wind speed is in the middle of the dial, and AWA and TWA are in the top corners. The close-hauled zones show as a solid band to starboard and an outlined band to port. Values your display worked out have a small <b>dot</b> beside their name instead of the calc tag. There's no drift arrow. Wind data older than 5 seconds shows --.</li>
       <li>The two bottom values can show anything else instead, such as depth and speed: enter a path for <b>Bottom-Left</b> or <b>Bottom-Right</b> in the Wind settings. Leave them empty for TWS and TWD.</li>
       <li>On Signal K it uses <code>environment.wind.angleApparent</code> and <code>environment.wind.speedApparent</code>, so no paths need entering. Missing or out-of-date data shows --.</li>
     </ul>
@@ -233,7 +234,7 @@
       <li>The anchor, radius and alarm are kept when your display is turned off.</li>
     </ul>
     <div class="warn"><b>Gauge and Gauge + Value need a background, so an SD card</b>These display types draw the needle over a background image (the dial face), which is loaded from the SD card. Without a card and a background in <code>/assets</code>, the screen won't show a usable gauge. See <a href="#sd">SD card, icons and backgrounds</a>; the example assets folder on GitHub has ready-made backgrounds.</div>
-    <div class="tip"><b>Tip: one job per screen</b>Put the things you glance at most (depth, speed, wind) on screen 1, and engine data together on one screen. Use Dual or Quad when you need several values at once, and a big Single Value display for anything you read from across the cockpit.</div>
+    <div class="tip"><b>Tip: one job per screen</b>Put the things you glance at most (depth, speed, wind) on screen 1, and engine data together on one screen. Use Dual Value or Quad Value when you need several values at once, and a big Single Value display for anything you read from across the cockpit.</div>
     <div class="tip"><b>Tip: use the Test button</b>On gauge screens, turn on <b>Test Mode</b> and use <b>Test</b> next to each calibration point to move the needle there. It's the quickest way to line the needle up with your background.</div>
   </section>
 

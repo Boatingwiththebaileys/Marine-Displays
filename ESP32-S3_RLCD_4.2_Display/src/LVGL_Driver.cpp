@@ -1,8 +1,10 @@
 /*
  * LVGL driver for the ESP32-S3-RLCD-4.2.
- * Sets up LVGL with double-buffered full framebuffer in PSRAM,
- * a flush callback that converts 16-bit color to 1-bit monochrome,
- * and runs the LVGL timer handler on Core 0.
+ * LVGL redraws only the areas that change (partial refresh) into one small
+ * buffer in internal RAM. The flush callback turns each area into black and
+ * white in the panel's own 1-bit copy of the screen, and after the last area
+ * of a frame sends that copy to the panel (the ST7305 takes whole frames).
+ * The LVGL timer handler runs on Core 0.
  */
 
 #include "LVGL_Driver.h"
@@ -16,6 +18,8 @@
 #include <esp_heap_caps.h>
 
 static const char *TAG = "LVGL_Driver";
+
+#define LVGL_BUF_LINES 40
 
 // Global display instance (constructed here, accessed externally if needed)
 DisplayST7305 g_display;
@@ -43,7 +47,8 @@ static void lvgl_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
             buf++;
         }
     }
-    g_display.flush();
+    // The panel takes the whole frame: send it once, after the frame's last area
+    if (lv_disp_flush_is_last(drv)) g_display.flush();
     lv_disp_flush_ready(drv);
 }
 
@@ -81,23 +86,22 @@ void LVGL_Init() {
     lvgl_mux = xSemaphoreCreateMutex();
     lv_init();
 
-    // Allocate two full-framebuffers in PSRAM (16-bit color)
-    int pixels = RLCD_WIDTH * RLCD_HEIGHT;
+    // One draw buffer of 40 lines (32 KB) in internal RAM, like the 4" Square;
+    // LVGL redraws changed areas in strips of up to this size
+    int pixels = RLCD_WIDTH * LVGL_BUF_LINES;
     lv_color_t *buf1 = (lv_color_t *)heap_caps_malloc(
-        pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
-    lv_color_t *buf2 = (lv_color_t *)heap_caps_malloc(
-        pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
+        pixels * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!buf1) buf1 = (lv_color_t *)heap_caps_malloc(pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM);
     assert(buf1);
-    assert(buf2);
 
-    lv_disp_draw_buf_init(&disp_buf, buf1, buf2, pixels);
+    lv_disp_draw_buf_init(&disp_buf, buf1, NULL, pixels);
 
     // Display driver
     lv_disp_drv_init(&disp_drv);
     disp_drv.hor_res      = RLCD_WIDTH;
     disp_drv.ver_res      = RLCD_HEIGHT;
     disp_drv.flush_cb     = lvgl_flush_cb;
-    disp_drv.full_refresh = 1;            // Full-frame push required by ST7305
+    disp_drv.full_refresh = 0;            // redraw only what changed
     disp_drv.draw_buf     = &disp_buf;
     lv_disp_drv_register(&disp_drv);
 
