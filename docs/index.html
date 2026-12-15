@@ -128,14 +128,16 @@
       Installing takes about a minute.
       When <b>updating</b> a screen that's already set up, leave <b>Erase device</b> unticked to keep your settings.</p>
     <div class="whatsnew small">
-      <p style="margin:14px 0 6px"><b>What's new in 1.1.6</b> (<a href="help.html">help guide</a> has the details):</p>
+      <p style="margin:14px 0 6px"><b>What's new in 1.1.7</b> (<a href="help.html">help guide</a> has the details):</p>
+      <ul style="margin:0 0 0 18px;padding:0">
+        <li><b>4.2" RLCD redesign:</b> clearer layouts with each value's name and unit above it, bigger and sharper numbers that always fit, a new <b>Wind</b> screen, a dotted second line on Graphs, text values, and wind angles with P / S. It now redraws only what changes.</li>
+        <li><b>Same decimals on every display:</b> set by the unit, so battery voltage shows 12.65 V, headings 015° and speeds 6.2 kn.</li>
+        <li><b>Same screen names everywhere:</b> Single Value, Dual Value, Quad Value and Gauge + Value.</li>
+      </ul>
+      <p style="margin:14px 0 6px"><b>New in 1.1.6:</b></p>
       <ul style="margin:0 0 0 18px;padding:0">
         <li><b>No data after</b> now covers every screen: Position shows dashes, the Compass heading shows <b>---°</b>, Graph lines leave a gap, and the AIS screen stops drawing targets once your own position is lost. The 4.2" RLCD gets the <b>No data after</b> setting on Device Settings for the first time.</li>
         <li><b>Graphs:</b> values keep one decimal place (3.6 bar no longer plots as 3), the scale no longer drops below 0 when nothing is negative, the time span shows under the chart, and short time ranges redraw less often.</li>
-      </ul>
-      <p style="margin:14px 0 6px"><b>New in 1.1.5:</b></p>
-      <ul style="margin:0 0 0 18px;padding:0">
-        <li><b>Labels from Signal K:</b> the 4" Square, 4.2" RLCD and Round displays show a path's <b>Display Name</b> from your Signal K server, falling back to its Description. See <a href="help.html#labels">Changing a value's label</a>.</li>
       </ul>
       <p style="margin:8px 0 0"><b>Pressure alarms:</b> if you've set an alarm on a pressure value, check it after updating. Alarm values are in the units shown on your display, so a Metric oil pressure alarm set in mbar needs changing to bar (1500 mbar = <code>1.5</code>), and an Imperial barometer alarm set in PSI needs changing to mbar or inHg.</p>
       <p style="margin:8px 0 0"><b>NMEA 2000 gauges:</b> if you set up a rev counter or tank <b>Gauge</b> on 1.1.0, change its calibration values after updating.
