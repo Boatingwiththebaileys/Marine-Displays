@@ -441,18 +441,19 @@ volatile int g_n2k_heading_true = 0;
 // lowest source address. It moves to another sender only when that one has
 // been quiet for N2K_LOCK_TIMEOUT_MS. Runs on the N2K task only.
 #define N2K_LOCK_TIMEOUT_MS 10000UL
-struct N2kLock { uint16_t key; uint32_t ms; };
+struct N2kLock { uint16_t key; uint32_t ms; uint8_t inst; };     // inst: of the one shown
 static N2kLock g_n2k_lock[N2K_FIELD_COUNT];
 static uint8_t g_cur_src  = 0;   // source address of the message being handled
 static uint8_t g_cur_inst = 0;   // its instance (engine, tank, battery...), 0 if none
 
-static bool n2k_accept(N2kField field) {
+// key: lower wins. Normally the instance then the address
+static bool n2k_accept(N2kField field, uint16_t key) {
     if ((int)field <= 0 || (int)field >= N2K_FIELD_COUNT) return true;
     N2kLock& l = g_n2k_lock[field];
-    uint16_t key = ((uint16_t)g_cur_inst << 8) | g_cur_src;
     uint32_t now = millis();
     if (l.ms == 0 || key <= l.key || now - l.ms > N2K_LOCK_TIMEOUT_MS) {
         l.key = key;
+        l.inst = g_cur_inst;
         l.ms = now ? now : 1;
         return true;
     }
@@ -467,7 +468,7 @@ String n2k_sources_json() {
         if (l.ms == 0) continue;
         if (j.length() > 1) j += ",";
         j += "{\"f\":" + String(f) + ",\"name\":\"" + String(n2k_field_label((N2kField)f)) + "\"";
-        j += ",\"src\":" + String(l.key & 0xFF) + ",\"inst\":" + String(l.key >> 8);
+        j += ",\"src\":" + String(l.key & 0xFF) + ",\"inst\":" + String(l.inst);
         j += ",\"age_ms\":" + String(now - l.ms);
         j += ",\"u\":\"" + String(n2k_field_unit((N2kField)f)) + "\"";
         float v = get_sensor_value_by_path(String(f));
@@ -476,8 +477,8 @@ String n2k_sources_json() {
     return j + "]";
 }
 
-static bool route_value(N2kField field, float value) {
-    if (!n2k_accept(field)) return false;
+static bool route_value(N2kField field, float value, uint16_t rank) {
+    if (!n2k_accept(field, rank)) return false;
     // Check the 10 gauge parameter slots
     for (int i = 0; i < TOTAL_PARAMS; i++) {
         String path = get_signalk_path_by_index(i);
@@ -503,13 +504,21 @@ static bool route_value(N2kField field, float value) {
     return true;
 }
 
-// Instance 1 (second engine, tank or battery bank) fills its own "2" field
-// and also counts for the first field, so a boat whose only water tank is
-// instance 1 still sees it there. With instance 0 present, 0 wins the first
-// field (lowest instance) and 1 shows only in the "2" field.
+static bool route_value(N2kField field, float value) {
+    return route_value(field, value, ((uint16_t)g_cur_inst << 8) | g_cur_src);
+}
+
+// For things a boat may have two of (engines, tanks, battery banks): the first
+// field shows the lowest instance, and the "2" field the next one up, whatever
+// their numbers (tanks 1 and 2 are as common as 0 and 1). An instance 1 that is
+// the only one shows in both, as before.
 static void route_inst(N2kField first, N2kField second, float value) {
-    if (g_cur_inst == 1) route_value(second, value);
     route_value(first, value);
+    const N2kLock& f = g_n2k_lock[first];
+    bool same = f.ms && millis() - f.ms <= N2K_LOCK_TIMEOUT_MS && f.inst == g_cur_inst;
+    if (g_cur_inst == 0 || (same && g_cur_inst != 1)) return;
+    // The one in the first field comes last, so any other wins over it
+    route_value(second, value, ((uint16_t)(same ? 0xFF : g_cur_inst) << 8) | g_cur_src);
 }
 
 // ── PGN Handlers ─────────────────────────────────────────────────────
